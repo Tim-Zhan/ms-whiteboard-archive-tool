@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -312,12 +312,16 @@ def doctor(progress=None):
             recs, clean = journal_scan(os.path.join(s["path"], logname))
             item["log_records"], item["log_clean"] = recs, clean
             if not clean:
-                res["warnings"].append("%s 的日志尾部不干净（应用没正常退出？）融合会被拒绝"
-                                       % s["name"])
+                res["warnings"].append("%s 的日志尾部有半截记录（上次可能被强杀）；"
+                                       "融合会另建新日志，不受影响" % s["name"])
         else:
-            item["log_records"], item["log_clean"] = None, None
-            res["warnings"].append("%s 没有 .log 文件：融合暂不可用（打开一次白板再正常退出即可）"
+            item["log_records"], item["log_clean"] = 0, True
+            res["warnings"].append("%s 没有 .log（数据都在 .ldb 里）：融合会新建日志，可用"
                                    % s["name"])
+        mst = manifest_state(s["path"])
+        item["manifest_log"] = (mst or {}).get("log_number")
+        if not mst:
+            res["warnings"].append("%s 的 MANIFEST 读不懂：只能整库替换，别用融合" % s["name"])
         comp = leveldb_comparator(s["path"])
         item["comparator"] = comp
         if comp and "Bytewise" not in comp:
@@ -545,10 +549,18 @@ def read_leveldb(dbdir, with_seq=False):
                     best[uk] = (seq, typ, v)
         except Exception:
             continue
+    mst = manifest_state(dbdir)
+    log_min = mst["log_number"] if mst else None
+    prev = mst["prev_log_number"] if mst else 0
     for name in sorted(f for f in os.listdir(dbdir) if f.lower().endswith(".log")):
+        if mst:
+            no = _file_no(name)
+            if no < log_min and no != prev:
+                continue        # 过期日志：应用不会重放，读它只会把已删除的旧对象读回来
         p = os.path.join(dbdir, name)
         try:
-            for rec in iter_journal(p):
+            recs, _clean = _log_read(p)
+            for rec in recs:
                 if len(rec) < 12:
                     continue
                 seq = struct.unpack("<Q", rec[:8])[0]
@@ -566,9 +578,13 @@ def read_leveldb(dbdir, with_seq=False):
                         vlen, i = _varint(rec, i)
                         val = rec[i:i + vlen]
                         i += vlen
-                        best[key] = (seq, 1, val)
+                        cur = best.get(key)
+                        if cur is None or seq >= cur[0]:
+                            best[key] = (seq, 1, val)
                     else:
-                        best[key] = (seq, 0, b"")
+                        cur = best.get(key)
+                        if cur is None or seq >= cur[0]:
+                            best[key] = (seq, 0, b"")
                     seq += 1
         except Exception:
             continue
@@ -622,12 +638,18 @@ def _put_varint(n):
     return bytes(out)
 
 
-def journal_scan(path):
-    """扫一遍日志，返回 (记录数, 是否干净收尾)。尾部有半截记录就不敢追加。"""
-    with open(path, "rb") as f:
-        data = f.read()
+def _log_read(path):
+    """读 LevelDB 日志，返回 (完整记录列表, 尾部是否干净)。
+
+    跨块片段会自动拼接；尾部半截记录只标记为“不干净”，不抛错。
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return [], False
     BS = 32768
-    pos, recs, clean = 0, 0, True
+    out, pos, buf, in_frag, clean = [], 0, bytearray(), False, True
     while pos < len(data):
         blk = data[pos:pos + BS]
         pos += BS
@@ -636,15 +658,99 @@ def journal_scan(path):
             length = int.from_bytes(blk[i + 4:i + 6], "little")
             typ = blk[i + 6]
             if typ == 0 and length == 0:
+                break                      # 块尾填充，跳到下一块
+            end = i + 7 + length
+            if end > len(blk):
+                clean = False              # 半截记录
                 break
-            if i + 7 + length > len(blk):
+            want = int.from_bytes(blk[i:i + 4], "little")
+            frag = blk[i + 7:end]
+            if _masked_crc(bytes([typ]) + frag) != want:
+                clean = False              # 校验不过（写了一半/位翻转），后面的都不算
+                break
+            i = end
+            if typ == 1:                   # FULL
+                out.append(bytes(frag))
+                buf, in_frag = bytearray(), False
+            elif typ == 2:                 # FIRST
+                buf, in_frag = bytearray(frag), True
+            elif typ == 3:                 # MIDDLE
+                if in_frag:
+                    buf += frag
+            elif typ == 4:                 # LAST
+                if in_frag:
+                    buf += frag
+                    out.append(bytes(buf))
+                buf, in_frag = bytearray(), False
+            else:
                 clean = False
                 break
-            recs += 1
-            i += 7 + length
         if not clean:
             break
-    return recs, clean
+    if in_frag:
+        clean = False
+    return out, clean
+
+
+def journal_scan(path):
+    """扫一遍日志，返回 (记录数, 是否干净收尾)。"""
+    recs, clean = _log_read(path)
+    return len(recs), clean
+
+
+def _read_slice(b, i):
+    n, i = _varint(b, i)
+    return b[i:i + n], i + n
+
+
+def manifest_state(dbdir):
+    """解析 CURRENT / MANIFEST，读出版本状态（日志号、下一个文件号、最后序号）。"""
+    try:
+        with open(os.path.join(dbdir, "CURRENT"), encoding="utf-8", errors="replace") as f:
+            cur = f.read().strip()
+    except OSError:
+        return None
+    path = os.path.join(dbdir, cur)
+    if not os.path.isfile(path):
+        return None
+    recs, _clean = _log_read(path)
+    st = {"manifest": cur, "comparator": None, "log_number": 0,
+          "prev_log_number": 0, "next_file_number": 2, "last_sequence": 0,
+          "files": 0}
+    for p in recs:
+        i = 0
+        while i < len(p):
+            try:
+                tag, i = _varint(p, i)
+                if tag == 1:                          # comparator
+                    data, i = _read_slice(p, i)
+                    st["comparator"] = data.decode("ascii", "replace")
+                elif tag == 2:                        # log number
+                    st["log_number"], i = _varint(p, i)
+                elif tag == 3:                        # next file number
+                    st["next_file_number"], i = _varint(p, i)
+                elif tag == 4:                        # last sequence
+                    st["last_sequence"], i = _varint(p, i)
+                elif tag == 9:                        # prev log number
+                    st["prev_log_number"], i = _varint(p, i)
+                elif tag == 5:                        # compact pointer
+                    _lvl, i = _varint(p, i)
+                    _k, i = _read_slice(p, i)
+                elif tag == 6:                        # deleted file
+                    _lvl, i = _varint(p, i)
+                    _n, i = _varint(p, i)
+                elif tag == 7:                        # new file
+                    _lvl, i = _varint(p, i)
+                    _n, i = _varint(p, i)
+                    _sz, i = _varint(p, i)
+                    _a, i = _read_slice(p, i)
+                    _b, i = _read_slice(p, i)
+                    st["files"] += 1
+                else:
+                    break
+            except Exception:  # noqa: BLE001
+                break
+    return st
 
 
 def pick_log(dbdir):
@@ -658,70 +764,153 @@ def pick_log(dbdir):
     return max(logs, key=num)
 
 
-def append_kv(dbdir, items, start_seq=None):
-    """把 items 追加进库的日志末尾。返回 (追加键数, 起始序号, 日志名)。"""
-    log = pick_log(dbdir)
-    if not log:
-        raise RuntimeError("这个库里没有 .log 文件，暂不支持融合（需要应用关掉后重开一次生成日志）")
-    path = os.path.join(dbdir, log)
-    _recs, clean = journal_scan(path)
-    if not clean:
-        raise RuntimeError("日志尾部有半截记录（应用可能没正常退出），不敢往里追加")
-    if start_seq is None:
-        start_seq = read_leveldb(dbdir, with_seq=True)[1] + 1
+class _LogAppender:
+    """按 LevelDB 日志格式往文件末尾写记录（自动按 32KB 分块、分片）。"""
 
-    BS = 32768
-    seq = start_seq
-    done = 0
-    with open(path, "ab") as f:
-        off = os.path.getsize(path)
-        batch = []
-        payload_len = 0
+    def __init__(self, path):
+        self.path = path
+        self.f = open(path, "ab")
+        self.off = os.path.getsize(path)
 
-        def write_record(data):
-            """按 LevelDB 日志格式写一条逻辑记录；超长则切成 FIRST/MID/LAST。"""
-            nonlocal off
-            first = True
-            while data:
-                room = BS - (off % BS)
-                if room < 7:
-                    f.write(b"\x00" * room)
-                    off += room
-                    room = BS
-                take = min(len(data), room - 7)
-                frag, data = data[:take], data[take:]
-                if first and not data:
-                    typ = 1
-                elif first:
-                    typ = 2
-                elif data:
-                    typ = 3
-                else:
-                    typ = 4
-                head = bytes([typ])
-                hdr = struct.pack("<IHB", _masked_crc(head + frag), len(frag), typ)
-                f.write(hdr + frag)
-                off += 7 + len(frag)
-                first = False
+    def add(self, data):
+        first = True
+        while data:
+            room = 32768 - (self.off % 32768)
+            if room < 7:
+                self.f.write(b"\x00" * room)
+                self.off += room
+                room = 32768
+            take = min(len(data), room - 7)
+            frag, data = data[:take], data[take:]
+            if first and not data:
+                typ = 1
+            elif first:
+                typ = 2
+            elif data:
+                typ = 3
+            else:
+                typ = 4
+            hdr = struct.pack("<IHB", _masked_crc(bytes([typ]) + frag), len(frag), typ)
+            self.f.write(hdr + frag)
+            self.off += 7 + len(frag)
+            first = False
 
-        def flush(entries):
-            nonlocal seq
-            if not entries:
-                return
-            write_record(struct.pack("<QI", seq, len(entries)) + b"".join(entries))
-            seq += len(entries)
+    def close(self):
+        try:
+            self.f.flush()
+            os.fsync(self.f.fileno())
+        except OSError:
+            pass
+        self.f.close()
 
-        for k, v in items:
-            e = (b"\x01" + _put_varint(len(k)) + k
-                 + _put_varint(len(v)) + v)
-            if payload_len and payload_len + len(e) > 15000:
-                flush(batch)
-                batch, payload_len = [], 0
-            batch.append(e)
-            payload_len += len(e)
-            done += 1
-        flush(batch)
-    return done, start_seq, log
+
+def _ve(tag, data):
+    """一条 VersionEdit 字段：tag + 内容（varint 字段不再带长度前缀）。"""
+    return _put_varint(tag) + data
+
+
+def _file_no(name):
+    m = re.match(r"(\d+)", name)
+    return int(m.group(1)) if m else -1
+
+
+def append_objects(dbdir, additions, log=None):
+    """把 additions 写成一个**新的 .log**，并在 MANIFEST 末尾追加一条版本记录。
+
+    不往旧日志尾巴上接，原因有三个（都实际踩过）：
+      · 应用正常退出后可能根本没有 .log（数据全在 .ldb 里）；
+      · 旧日志可能已被判为过期（文件号 < MANIFEST 里的日志号），接上去不会被重放；
+      · 强杀进程会在日志尾巴留半截记录，接上去必坏。
+    新日志号比现有所有文件都大，MANIFEST 同步更新日志号 / 下一个文件号 / 最后序号。
+    """
+    log = log or (lambda m: None)
+    st = manifest_state(dbdir)
+    if not st:
+        raise RuntimeError("读不懂这个库的 MANIFEST，为安全起见不做融合")
+
+    nums = []
+    for n in os.listdir(dbdir):
+        m = re.match(r"(\d+)\.(log|ldb|sst)$", n, re.I)
+        if m:
+            nums.append(int(m.group(1)))
+        elif n.upper().startswith("MANIFEST-"):
+            try:
+                nums.append(int(n.split("-", 1)[1]))
+            except ValueError:
+                pass
+    new_no = max([st["next_file_number"]] + [x + 1 for x in nums])
+    logname = "%06d.log" % new_no
+    while os.path.exists(os.path.join(dbdir, logname)):
+        new_no += 1
+        logname = "%06d.log" % new_no
+
+    # 1) 把“应用现在还会重放”的旧日志整条搬进新日志，序号原样保留
+    kept, max_seq = [], st["last_sequence"]
+    for n in sorted(os.listdir(dbdir)):
+        if not n.lower().endswith(".log"):
+            continue
+        no = _file_no(n)
+        if no < st["log_number"] and no != st["prev_log_number"]:
+            continue                      # 过期日志，应用本来就不会重放
+        recs, _clean = _log_read(os.path.join(dbdir, n))
+        for p in recs:
+            if len(p) < 12:
+                continue
+            seq = int.from_bytes(p[0:8], "little")
+            cnt = int.from_bytes(p[8:12], "little")
+            if cnt and seq + cnt - 1 > max_seq:
+                max_seq = seq + cnt - 1
+            kept.append(p)
+
+    # 2) 新对象按 key 升序编成若干批（LevelDB 批次里的条目本来就要按 key 有序）
+    start = max_seq + 1
+    seq = start
+    items = sorted(additions.items()) if hasattr(additions, "items") else sorted(additions)
+    batch, blen, fresh = [], 0, []
+    for k, v in items:
+        e = b"\x01" + _put_varint(len(k)) + k + _put_varint(len(v)) + v
+        if blen and blen + len(e) > 15000:
+            fresh.append(struct.pack("<QI", seq, len(batch)) + b"".join(batch))
+            seq += len(batch)
+            batch, blen = [], 0
+        batch.append(e)
+        blen += len(e)
+    if batch:
+        fresh.append(struct.pack("<QI", seq, len(batch)) + b"".join(batch))
+        seq += len(batch)
+    last_seq = max(max_seq, seq - 1)
+
+    # 3) 写新日志
+    ap = _LogAppender(os.path.join(dbdir, logname))
+    try:
+        for p in kept:
+            ap.add(p)
+        for p in fresh:
+            ap.add(p)
+    finally:
+        ap.close()
+
+    # 4) MANIFEST 末尾追加版本记录：日志号 → 新日志，下一个文件号 → 新号 + 1
+    edit = (_ve(9, _put_varint(0))
+            + _ve(2, _put_varint(new_no))
+            + _ve(3, _put_varint(new_no + 1))
+            + _ve(4, _put_varint(last_seq)))
+    ap = _LogAppender(os.path.join(dbdir, st["manifest"]))
+    try:
+        ap.add(edit)
+    finally:
+        ap.close()
+
+    after = manifest_state(dbdir)
+    if not after or after["log_number"] != new_no:
+        raise RuntimeError("MANIFEST 更新后回读不一致，请把这段发我")
+    log("  · 新建日志 %s，序号从 %d 起，MANIFEST 已更新" % (logname, start))
+    return len(items), start, logname
+
+
+def append_kv(dbdir, items, start_seq=None, log=None):
+    """兼容旧调用（序号由库自己算）。"""
+    return append_objects(dbdir, dict(items), log=log)
 
 
 STORE_SKIP = ("LOCK", "CURRENT", "LOG", "LOG.OLD")
@@ -769,7 +958,7 @@ def merge_store(base_dir, extra_dir, prefer="base", log=None):
             copied += 1
 
     if add:
-        n, seq, logname = append_kv(base_dir, list(add.items()), start_seq=base_seq + 1)
+        n, seq, logname = append_objects(base_dir, add, log=log)
     else:
         n, seq, logname = 0, base_seq, None
     log("  · 新增 %d 个对象，冲突 %d 个（%s 优先），补入资产 %d 个"
@@ -1555,7 +1744,7 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
     """决定写到哪个库目录：优先用应用当前实际在用的那个名字。
 
     重装/换机后应用可能用另一个库名（例如 DESKTOP-XXX.50 而不是备份里的
-    SURFACE-1234.50）。名字对不上，恢复出来的目录会被应用忽略。
+    SURFACE-159.50）。名字对不上，恢复出来的目录会被应用忽略。
     """
     if forced:
         if log:
@@ -2469,4 +2658,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-
