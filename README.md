@@ -17,7 +17,7 @@
 
 ## 下载
 
-到 [Releases](../../releases) 下载 `MSWB存档工具.exe`，双击即可，**不需要装 Python**。
+到 [Releases](../../releases) 下载 `MSWB-archive-tool-v2.0.0.exe`，双击即可，**不需要装 Python**。
 
 - 单文件约 11 MB，Windows 10/11 x64。
 - 没有数字签名，SmartScreen 可能提示“未知发布者”：点“更多信息 → 仍要运行”。
