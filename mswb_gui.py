@@ -402,7 +402,8 @@ class App(tk.Tk):
             msg = ("合成好了：\n%s\n\n文件 %d 个，%s\n校验：完好 %d，不符 %d，缺失 %d\n\n%s"
                    % (st["out"], st["files"], mswb.human_size(st["bytes"]),
                       v["ok"], v["bad"], v["missing"],
-                      "这份新存档可以用。" if ok else "这份新存档有问题，先别用，把这段发我。"))
+                      ("这份新存档可以用。\n以后想用它：点 ② 还原，或 ④ 导入 → 选“否”再选这个文件夹。"
+                       if ok else "这份新存档有问题，先别用，把这段发我。")))
             if messagebox.askyesno("融合完成", msg + "\n\n现在就用它放到本机白板吗？"):
                 self._apply(st["out"], "放置")
 
@@ -435,41 +436,23 @@ class App(tk.Tk):
         self.run(job, "正在打包", done)
 
     def quick_import(self):
-        p = filedialog.askopenfilename(
-            title="选白板存档文件",
-            filetypes=[("白板存档", "*.mswbpack"), ("全部文件", "*.*")])
+        src = messagebox.askyesnocancel(
+            "导入什么",
+            "是：选打包文件（.mswbpack / .zip）\n"
+            "否：选存档文件夹（⑤ 融合出来的就是文件夹）\n"
+            "取消：不导入")
+        if src is None:
+            return
+        if src:
+            p = filedialog.askopenfilename(
+                title="选白板存档文件",
+                filetypes=[("白板存档", "*.mswbpack"), ("压缩包", "*.zip"),
+                           ("全部文件", "*.*")])
+        else:
+            p = filedialog.askdirectory(title="选存档文件夹（里面要有 index.json）")
         if not p:
             return
-        if whiteboard_running():
-            if not messagebox.askyesno(
-                    "白板还开着",
-                    "放回去之前必须完全退出微软白板。\n\n要我帮你退出吗？\n（没保存的笔迹会丢）"):
-                return
-            if not close_whiteboard():
-                messagebox.showwarning("退不掉", "白板没退干净，请手动退出后再试。")
-                return
-        keep = self._ask_keep()
-        if keep is None:
-            return
-        if not messagebox.askyesno(
-                "确认导入",
-                "会用这个文件里的存档%s本机白板数据。\n当前数据会自动另存一份，可回退。\n\n继续吗？"
-                % ("融合进" if keep else "覆盖")):
-            return
-
-        def job(log):
-            root, v = mswb.do_unpack(p, progress=log)
-            if v["problems"]:
-                raise RuntimeError("存档校验不通过（不符 %d，缺失 %d），不敢用。请让对方重新打包。"
-                                   % (v["bad"], v["missing"]))
-            return mswb.do_restore(root, yes=True, progress=log, keep_existing=keep)
-
-        def done(res):
-            self.refresh_quick()
-            head = "已融合进本机白板。" if keep else "已放回本机白板。"
-            messagebox.showinfo("导入完成", head + "\n\n现在打开微软白板看看。")
-
-        self.run(job, "正在导入", done)
+        self._apply(p, "导入")
 
     def _show_doctor(self):
         try:
@@ -1111,7 +1094,8 @@ def list_local_backups():
         return out
     for n in names:
         p = os.path.join(root, n)
-        if not n.lower().startswith("mswb-backup-"):
+        low = n.lower()
+        if not (low.startswith("mswb-backup-") or low.startswith("mswb-merged-")):
             continue
         if os.path.isdir(p) and os.path.isfile(os.path.join(p, mswb.MANIFEST_NAME)):
             kind = "目录"
