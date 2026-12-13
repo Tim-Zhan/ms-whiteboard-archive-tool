@@ -1,4 +1,4 @@
-# MSWB 存档工具 v2.0
+# MSWB 存档工具 v2.1
 
 微软白板（Microsoft Whiteboard）**存档备份 / 校验 / 迁移 / 文件甄别**工具。
 纯 Python 标准库，不依赖第三方包，不联网。
