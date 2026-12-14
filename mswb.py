@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -904,7 +904,7 @@ def append_objects(dbdir, additions, log=None):
     after = manifest_state(dbdir)
     if not after or after["log_number"] != new_no:
         raise RuntimeError("MANIFEST 更新后回读不一致，请把这段发我")
-    log("  · 新建日志 %s，序号从 %d 起，MANIFEST 已更新" % (logname, start))
+    log("新建日志 %s，序号从 %d 起，MANIFEST 已更新" % (logname, start))
     return len(items), start, logname
 
 
@@ -939,7 +939,7 @@ def merge_store(base_dir, extra_dir, prefer="base", log=None):
     log = log or (lambda m: None)
     base_kv, base_seq = read_leveldb(base_dir, with_seq=True)
     extra_kv, _ = read_leveldb(extra_dir, with_seq=True)
-    log("  · 目标库 %d 对象，待并入 %d 对象" % (len(base_kv), len(extra_kv)))
+    log("目标库 %d 对象，待并入 %d 对象" % (len(base_kv), len(extra_kv)))
 
     add, conflicts = {}, 0
     for k, v in extra_kv.items():
@@ -961,14 +961,14 @@ def merge_store(base_dir, extra_dir, prefer="base", log=None):
         n, seq, logname = append_objects(base_dir, add, log=log)
     else:
         n, seq, logname = 0, base_seq, None
-    log("  · 新增 %d 个对象，冲突 %d 个（%s 优先），补入资产 %d 个"
+    log("新增 %d 个对象，冲突 %d 个（%s 优先），补入资产 %d 个"
         % (n, conflicts, "目标库" if prefer == "base" else "存档", copied))
     if logname:
-        log("  · 写入日志 %s（序号从 %d 起）" % (logname, seq))
+        log("写入日志 %s（序号从 %d 起）" % (logname, seq))
 
     after, _ = read_leveldb(base_dir, with_seq=True)
     missing = [k for k in extra_kv if k not in after]
-    log("  · 融合后 %d 对象；核对：存档里的对象缺失 %d 个" % (len(after), len(missing)))
+    log("融合后 %d 对象；核对：存档里的对象缺失 %d 个" % (len(after), len(missing)))
     return {"base_before": len(base_kv), "extra": len(extra_kv), "added": n,
             "conflicts": conflicts, "assets": copied, "after": len(after),
             "missing": len(missing)}
@@ -1542,7 +1542,7 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
             dst = os.path.join(arc, rel)
             good, note = copy_any(src, dst)
             if not good:
-                log("  ! 跳过 %s（%s）" % (os.path.basename(src), note))
+                log("! 跳过 %s（%s）" % (os.path.basename(src), note))
                 continue
             ok += 1
             manifest.append({
@@ -1567,7 +1567,7 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
         dst = os.path.join(arc, rel)
         good, note = copy_any(src, dst)
         if not good:
-            log("  ! 白板文件复制失败：%s（%s）" % (src, note))
+            log("! 白板文件复制失败：%s（%s）" % (src, note))
             continue
         digest = sha256_file(dst)
         manifest.append({
@@ -1748,7 +1748,7 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
     """
     if forced:
         if log:
-            log("  · 按指定名字恢复：%s" % forced)
+            log("按指定名字恢复：%s" % forced)
         return forced
     if not os.path.isdir(base_dir):
         return archived
@@ -1775,17 +1775,296 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
     if not cands:
         if preferred:
             if log:
-                log("  · 这台机器白板用库名 %s，按它写入（备份里叫 %s）"
+                log("这台机器白板用库名 %s，按它写入（备份里叫 %s）"
                     % (preferred, archived))
             return preferred
         if log:
-            log("  · 应用还没建库目录，按备份名字新建：%s" % archived)
+            log("应用还没建库目录，按备份名字新建：%s" % archived)
         return archived
     cands.sort(key=lambda t: (-t[0], -t[1], t[2]))
     best = cands[0][2]
     if best != archived and log:
-        log("  · 应用现在用的是 %s（备份里叫 %s），按现用名写入" % (best, archived))
+        log("应用现在用的是 %s（备份里叫 %s），按现用名写入" % (best, archived))
     return best
+
+
+def _pack_base(pkg, target=None):
+    """某个应用包的 LocalState 目录。"""
+    if target:
+        return os.path.join(target, pkg, "LocalState")
+    return os.path.join(packages_root(), pkg, "LocalState")
+
+
+def _tree_size(path):
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for fn in files:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, fn))
+            except OSError:
+                pass
+    return total
+
+
+def _check_space(need, path):
+    """动手之前先看盘够不够，避免复制到一半没空间，留下半个库。"""
+    try:
+        free = shutil.disk_usage(path).free
+    except OSError:
+        return
+    if need and free < need + (20 << 20):
+        raise RuntimeError("磁盘空间不够：这一步还要 %s，%s 只剩 %s。先清点空间再来。"
+                           % (human_size(need), path, human_size(free)))
+
+
+def safety_copy(src, log=None):
+    """改动前把整个库复制到同级 <库名>.pre-restore-<时间戳>，返回留底目录。
+
+    这是“一键回退”的原料：复制完会核对文件数，对不上就抛错中止——
+    宁可不动，也不留一份不完整的底。
+    """
+    log = log or (lambda m: None)
+    need = _tree_size(src)
+    _check_space(need, os.path.dirname(src))
+    stamp = now_stamp()
+    dst = "%s.pre-restore-%s" % (src, stamp)
+    k = 2
+    while os.path.exists(dst):
+        dst = "%s.pre-restore-%s-%d" % (src, stamp, k)
+        k += 1
+    try:
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+        want = sum(len(f) for _d, _s, f in os.walk(src))
+        got = sum(len(f) for _d, _s, f in os.walk(dst))
+        if got != want:
+            raise RuntimeError("留底不完整（%d/%d 个文件）" % (got, want))
+    except BaseException as e:  # noqa: BLE001
+        # 半份留底比没有更危险（看着像能回退，其实不全），直接清掉再报错
+        shutil.rmtree(dst, ignore_errors=True)
+        raise RuntimeError("留底失败（%s：%s）。为了不动你的数据，已中止；"
+                           "原库没有被修改" % (type(e).__name__, e)) from None
+    log("已把现有数据另存到 %s（%d 个文件，%s），出问题可一键回退"
+        % (os.path.basename(dst), got, human_size(need)))
+    return dst
+
+
+def replace_store(src, dest, log=None):
+    """整代替换：清空 dest 后把 src 的内容复制过去，返回 (文件数, 删不掉的旧文件数)。
+
+    必须清空——新老两代 ldb/log/MANIFEST 混在一个目录里，应用会读到过期数据。
+    LOCK 不复制，让应用自己建。
+    """
+    log = log or (lambda m: None)
+    _check_space(_tree_size(src), os.path.dirname(dest) or dest)
+    ensure_dir(dest)
+    stuck = 0
+    for n in os.listdir(dest):
+        q = os.path.join(dest, n)
+        try:
+            if os.path.isdir(q):
+                shutil.rmtree(q)
+            else:
+                os.remove(q)
+        except OSError:
+            stuck += 1
+    n_copy = 0
+    try:
+        for dirpath, _dirs, files in os.walk(src):
+            for fn in files:
+                if fn.upper() == "LOCK":
+                    continue
+                sp = os.path.join(dirpath, fn)
+                dp = os.path.join(dest, os.path.relpath(sp, src))
+                ensure_dir(os.path.dirname(dp))
+                shutil.copy2(sp, dp)
+                n_copy += 1
+    except BaseException as e:  # noqa: BLE001
+        raise RuntimeError("写库中途失败（%s：%s）。目标库现在不完整，"
+                           "请在工具里点「⑥ 一键回退」退回刚才自动留的那份底"
+                           "（命令行：mswb rollback --yes）" % (type(e).__name__, e)) from None
+    return n_copy, stuck
+
+
+def _stamp_ts(stamp):
+    """把 20261213-180301 这种留底时间戳换成秒；解析不了给 0。"""
+    try:
+        return int(time.mktime(time.strptime(stamp[:15], "%Y%m%d-%H%M%S")))
+    except (ValueError, OverflowError):
+        return 0
+
+
+def list_rollbacks(target=None):
+    """列出“改动前自动留底”的时间点，按时间从新到旧。
+
+    一次操作会给主包和优化包各留一份，两者时间戳通常完全相同（偶尔差一两秒），
+    按时间戳合并成一个时间点看。同一个包里出现两份，一定是另一次操作，不混。
+    """
+    base = target or packages_root()
+    found = []
+    if not base or not os.path.isdir(base):
+        return []
+    for pkg in sorted(os.listdir(base)):
+        if not pkg.lower().startswith("microsoft.whiteboard"):
+            continue
+        ls = os.path.join(base, pkg, "LocalState")
+        if not os.path.isdir(ls):
+            continue
+        try:
+            names = os.listdir(ls)
+        except OSError:
+            continue
+        for n in names:
+            low = n.lower()
+            tag = next((t for t in BACKUP_TAGS if t in low), None)
+            if not tag:
+                continue
+            p = os.path.join(ls, n)
+            if not os.path.isdir(p) or not _looks_like_store(p):
+                continue
+            store_name, stamp = n.split(tag, 1)
+            found.append({"package": pkg, "name": store_name, "stamp": stamp,
+                          "ts": _stamp_ts(stamp), "path": p,
+                          "manual": tag == ".rollback-",
+                          "files": sum(len(f) for _d, _s, f in os.walk(p)),
+                          "bytes": _tree_size(p)})
+    found.sort(key=lambda x: (x["ts"], x["package"]))
+    groups = []
+    for it in found:
+        g = groups[-1] if groups else None
+        if (g is not None and abs(it["ts"] - g["ts"]) <= 3
+                and not any(x["package"] == it["package"] for x in g["items"])):
+            g["items"].append(it)
+            g["files"] += it["files"]
+            g["bytes"] += it["bytes"]
+            g["manual"] = g["manual"] or it["manual"]
+        else:
+            groups.append({"ts": it["ts"], "stamp": it["stamp"],
+                           "when": time.strftime("%Y-%m-%d %H:%M:%S",
+                                                 time.localtime(it["ts"])),
+                           "manual": it["manual"],
+                           "items": [it], "files": it["files"], "bytes": it["bytes"]})
+    groups.sort(key=lambda g: -g["ts"])
+    return groups
+
+
+def pick_rollback(stamp=None, target=None):
+    """按时间点挑一组回退原料；不给就取最近一组。"""
+    groups = list_rollbacks(target)
+    if not groups:
+        raise RuntimeError("没有可回退的时间点（工具只在改动白板之前自动留底，"
+                           "这台机器上还没有这类记录）")
+    if not stamp:
+        return groups[0]
+    digits = "".join(ch for ch in stamp if ch.isdigit())
+    for g in groups:
+        if digits and "".join(ch for ch in g["stamp"] if ch.isdigit()).startswith(digits):
+            return g
+    raise RuntimeError("没找到时间点 %s；可用的有：%s"
+                       % (stamp, "、".join(g["stamp"] for g in groups[:8])))
+
+
+def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
+                stamp=None):
+    """把白板退回到某次操作前的自动留底。
+
+    回退本身也会先留一份底，所以“退错了”还能再退回来。
+    """
+    log = progress or (lambda m: None)
+    if group is None or isinstance(group, str):
+        group = pick_rollback(group or stamp, target)
+    if not yes:
+        raise RuntimeError("回退会覆盖当前本地库，需要 --yes 确认")
+    results = []
+    for it in group["items"]:
+        base_dir = _pack_base(it["package"], target)
+        ensure_dir(base_dir)
+        dest = os.path.join(base_dir, resolve_store_name(base_dir, it["name"], log))
+        lock = os.path.join(dest, "LOCK")
+        if os.path.isfile(lock) and not force:
+            try:
+                with open(lock, "r+b"):
+                    pass
+            except Exception:  # noqa: BLE001
+                raise RuntimeError("本地库正在被白板应用使用（LOCK 被占用）。"
+                                   "请先完全退出 Microsoft Whiteboard。")
+        log("回退到 %s：%s" % (it["stamp"], dest))
+        if os.path.isdir(dest) and _looks_like_store(dest):
+            safety_copy(dest, log)
+        n, stuck = replace_store(it["path"], dest, log)
+        if stuck:
+            log("! 有 %d 个旧文件删不掉（应用可能还在运行）" % stuck)
+        want = bad = 0
+        for dirpath, _dirs, files in os.walk(it["path"]):
+            for fn in files:
+                if fn.upper() == "LOCK":
+                    continue
+                sp = os.path.join(dirpath, fn)
+                dp = os.path.join(dest, os.path.relpath(sp, it["path"]))
+                want += 1
+                try:
+                    if sha256_file(sp) != sha256_file(dp):
+                        bad += 1
+                except OSError:
+                    bad += 1
+        results.append({"store": it["name"], "dest": dest, "files": n,
+                        "checked": want, "bad": bad, "stamp": it["stamp"]})
+        log("已写回 %d 个文件，复核 %d/%d 一致" % (n, want - bad, want))
+    return results
+
+
+def create_rollback_point(target=None, progress=None):
+    """手动存一个回档点：把应用正在用的库整份复制成 <库名>.rollback-<时间戳>。
+
+    和自动留底放在一起，⑥ 一键回退里能看到、能选。
+    """
+    log = progress or (lambda m: None)
+    base = target or packages_root()
+    if not base or not os.path.isdir(base):
+        raise RuntimeError("找不到白板数据目录：%s" % (base or "（空）"))
+    made = []
+    for pkg in sorted(os.listdir(base)):
+        if not pkg.lower().startswith("microsoft.whiteboard"):
+            continue
+        ls = os.path.join(base, pkg, "LocalState")
+        if not os.path.isdir(ls):
+            continue
+        cands = []
+        for n in os.listdir(ls):
+            p = os.path.join(ls, n)
+            if not os.path.isdir(p) or not _looks_like_store(p):
+                continue
+            if any(t in n.lower() for t in BACKUP_TAGS):
+                continue
+            try:
+                cands.append((os.path.getmtime(p), n, p))
+            except OSError:
+                pass
+        if not cands:
+            continue
+        cands.sort()
+        src = cands[-1][2]
+        need = _tree_size(src)
+        _check_space(need, os.path.dirname(src))
+        stamp = now_stamp()
+        dst = "%s.rollback-%s" % (src, stamp)
+        k = 2
+        while os.path.exists(dst):
+            dst = "%s.rollback-%s-%d" % (src, stamp, k)
+            k += 1
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+        want = sum(len(f) for _d, _s, f in os.walk(src))
+        got = sum(len(f) for _d, _s, f in os.walk(dst))
+        if got != want:
+            shutil.rmtree(dst, ignore_errors=True)
+            raise RuntimeError("回档点没存完整（%d/%d 个文件），已清掉；原库没有被改动"
+                               % (got, want))
+        log("回档点 %s（%d 个文件，%s）"
+            % (os.path.basename(dst), got, human_size(need)))
+        made.append({"package": pkg, "store": os.path.basename(src), "path": dst,
+                     "files": got, "bytes": need, "stamp": stamp})
+    if not made:
+        raise RuntimeError("没找到可以打点的白板数据（微软白板还没在这台机器上打开过？）")
+    return made
 
 
 def _restore_from(root, target, yes, force, log, as_name=None,
@@ -1814,7 +2093,7 @@ def _restore_from(root, target, yes, force, log, as_name=None,
     arc_vers = {v.get("version") for v in (index.get("app_versions") or []) if v.get("version")}
     now_vers = {v["version"] for v in app_versions() if v["version"]}
     if arc_vers and now_vers and not (arc_vers & now_vers):
-        log("  ! 存档来自白板 %s，本机是 %s：版本不同，应用可能对旧库做格式升级；"
+        log("! 存档来自白板 %s，本机是 %s：版本不同，应用可能对旧库做格式升级；"
             "更稳的做法是用“保留现有”的融合模式"
             % ("/".join(sorted(arc_vers)), "/".join(sorted(now_vers))))
 
@@ -1853,29 +2132,9 @@ def _restore_from(root, target, yes, force, log, as_name=None,
 
         keep = bool(keep_existing) and os.path.isdir(dest_base) and _looks_like_store(dest_base)
         if os.path.isdir(dest_base):
-            safety = "%s.pre-restore-%s" % (dest_base, now_stamp())
-            log("  · 先把现有数据另存到 %s" % os.path.basename(safety))
-            shutil.copytree(dest_base, safety, dirs_exist_ok=True)
+            safety_copy(dest_base, log)
             if keep:
-                log("  · 保留现有白板：改成“对象并集”，不再清空")
-            else:
-                # 整库替换：清掉目标库里原有的 LevelDB 文件。
-                # 不清的话新旧两代 ldb/log/MANIFEST 会混在一个目录里，
-                # 换机（目标是一套刚建的空库）时最容易踩这个坑。
-                stuck = 0
-                for n in os.listdir(dest_base):
-                    q = os.path.join(dest_base, n)
-                    try:
-                        if os.path.isdir(q):
-                            shutil.rmtree(q)
-                        else:
-                            os.remove(q)
-                    except OSError:
-                        stuck += 1
-                if stuck:
-                    log("  ! 有 %d 个旧文件删不掉（应用可能还在运行），已继续覆盖" % stuck)
-                else:
-                    log("  · 已清空目标库旧文件，整库替换")
+                log("保留现有白板：改成“对象并集”，不再清空")
         ensure_dir(dest_base)
         src_base = os.path.join(root, "store", s["package"], s["name"])
         if keep:
@@ -1884,21 +2143,17 @@ def _restore_from(root, target, yes, force, log, as_name=None,
                             "files": stats["added"], "merge": True,
                             "checked": stats["extra"], "bad": stats["missing"]})
             if stats["missing"]:
-                log("  ! 融合复核：存档里有 %d 个对象没进目标库" % stats["missing"])
+                log("! 融合复核：存档里有 %d 个对象没进目标库" % stats["missing"])
             else:
-                log("  · 融合复核：存档 %d 个对象全部在目标库里" % stats["extra"])
+                log("融合复核：存档 %d 个对象全部在目标库里" % stats["extra"])
             continue
-        n = 0
-        for dirpath, _d, filenames in os.walk(src_base):
-            for fn in filenames:
-                sp = os.path.join(dirpath, fn)
-                rel = os.path.relpath(sp, src_base)
-                dp = os.path.join(dest_base, rel)
-                ensure_dir(os.path.dirname(dp))
-                shutil.copy2(sp, dp)
-                n += 1
+        n, stuck = replace_store(src_base, dest_base, log)
+        if stuck:
+            log("! 有 %d 个旧文件删不掉（应用可能还在运行），已继续覆盖" % stuck)
+        else:
+            log("已清空目标库旧文件，整库替换")
         results.append({"store": s["name"], "dest": dest_base, "files": n})
-        log("  · 已恢复 %d 个文件" % n)
+        log("已恢复 %d 个文件" % n)
 
         # 落盘后按 manifest 的 SHA-256 复核一遍：换到别的电脑时，
         # 这行“复核 N/N 一致”才是“数据真的完整搬过去了”的证据。
@@ -1916,13 +2171,13 @@ def _restore_from(root, target, yes, force, log, as_name=None,
         results[-1]["checked"] = len(want)
         results[-1]["bad"] = len(bad)
         if not want:
-            log("  · 存档里没有这个库的文件清单，跳过复核")
+            log("存档里没有这个库的文件清单，跳过复核")
         elif bad:
-            log("  ! 复核发现 %d/%d 个文件与存档不一致" % (len(bad), len(want)))
+            log("! 复核发现 %d/%d 个文件与存档不一致" % (len(bad), len(want)))
             for rel in bad[:5]:
                 log("    - %s" % rel)
         else:
-            log("  · 复核：%d/%d 个文件与存档逐字节一致" % (len(want), len(want)))
+            log("复核：%d/%d 个文件与存档逐字节一致" % (len(want), len(want)))
     return results
 
 
@@ -1978,7 +2233,7 @@ def rebuild_archive_index(arc, log=None):
                   f, ensure_ascii=False, indent=1)
     with open(os.path.join(arc, INDEX_NAME), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, indent=2)
-    log("  · 清单重建：%d 个文件，%s" % (len(entries), human_size(total)))
+    log("清单重建：%d 个文件，%s" % (len(entries), human_size(total)))
     return index
 
 
@@ -2255,6 +2510,48 @@ def cmd_restore(args):
         bad_total += r.get("bad", 0)
     print("若白板应用仍显示旧内容，请完全退出后重开。")
     return 1 if bad_total else 0
+
+
+def cmd_mark(args):
+    made = create_rollback_point(target=args.to, progress=lambda m: print("· " + m))
+    print("\n回档点已创建：")
+    for m in made:
+        print("  · %s" % m["path"])
+        print("    %d 个文件，%s" % (m["files"], human_size(m["bytes"])))
+    print("\n以后想回到这个状态：rollback --list 找到 %s，再 rollback %s --yes"
+          % (made[0]["stamp"], made[0]["stamp"]))
+    return 0
+
+
+def cmd_rollback(args):
+    if args.list:
+        gs = list_rollbacks(args.to)
+        if not gs:
+            print("这台机器上还没有可回退的时间点。")
+            print("（工具只会在改动白板之前自动留底：还原 / 导入 / 放回 都会留。）")
+            return 0
+        print("可回退的时间点（越靠上越新）：")
+        for i, g in enumerate(gs):
+            print("  [%d] %s%s   %d 个库  %d 个文件  %s"
+                  % (i, g["when"], "（手动点）" if g.get("manual") else "",
+                     len(g["items"]), g["files"], human_size(g["bytes"])))
+            for it in g["items"]:
+                print("        %s" % it["path"])
+        return 0
+    if not args.yes:
+        print("回退会覆盖当前本地库。确认请加 --yes。\n先用 rollback --list 看看有哪些时间点。")
+        return 2
+    res = do_rollback(stamp=args.stamp, target=args.to, yes=True,
+                      force=args.force, progress=lambda m: print("· " + m))
+    print("\n回退完成")
+    bad = 0
+    for r in res:
+        print("  · %s → %s" % (r["store"], r["dest"]))
+        print("    %d 个文件，复核 %d 一致 / %d 不符"
+              % (r["files"], r["checked"] - r["bad"], r["bad"]))
+        bad += r["bad"]
+    print("\n现在打开白板看看。不合适的话还能退到更早的时间点（回退前也自动留了底）。")
+    return 1 if bad else 0
 
 
 def cmd_merge(args):
@@ -2585,6 +2882,18 @@ def build_parser():
     p.add_argument("--prefer", choices=("base", "archive"), default="base",
                    help="融合时同一个对象两边都有，留哪边（base=本机，archive=存档）")
     p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser("mark", help="手动存一个回档点（随时能退回到这一刻）")
+    p.add_argument("--to", help="包目录（默认本机 %LOCALAPPDATA%\\Packages）")
+    p.set_defaults(func=cmd_mark)
+
+    p = sub.add_parser("rollback", help="一键回退：把白板退回某次操作前自动留的底")
+    p.add_argument("stamp", nargs="?", help="时间点，可只写前几位（如 20261213）；不给就用最近一个")
+    p.add_argument("--list", action="store_true", help="只列出来，不动数据")
+    p.add_argument("--to", help="包目录（默认本机 %LOCALAPPDATA%\\Packages）")
+    p.add_argument("--yes", action="store_true", help="确认回退")
+    p.add_argument("--force", action="store_true", help="本地库被占用时强制继续")
+    p.set_defaults(func=cmd_rollback)
 
     p = sub.add_parser("merge", help="把两份存档融合成一份新存档")
     p.add_argument("a")
