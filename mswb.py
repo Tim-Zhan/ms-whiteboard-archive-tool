@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -175,7 +175,10 @@ def packages_root():
     return os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages")
 
 
-TESTED_VERSION = "20.11214.5532.0"
+# 实际跑过完整流程（备份 / 还原 / 换机迁移 / 回退）的版本。
+# 两个版本之间的存储结构一致：都是 LocalState 下的 SURFACE-*.50 LevelDB 库。
+TESTED_VERSIONS = ("20.11214.5532.0", "52.10201.5809.0")
+TESTED_VERSION = TESTED_VERSIONS[-1]
 
 
 def find_stores(fallback=True):
@@ -279,14 +282,16 @@ def doctor(progress=None):
     """兼容性自检：换版本前后先跑这个，看工具还能不能认这套数据。"""
     log = progress or (lambda m: None)
     res = {"versions": app_versions(), "stores": [], "warnings": [],
-           "tested": TESTED_VERSION}
+           "tested": " / ".join(TESTED_VERSIONS),
+           "tested_list": list(TESTED_VERSIONS)}
     vers = {v["version"] for v in res["versions"] if v["version"]}
     if not res["versions"]:
         res["warnings"].append("没找到微软白板的应用包：可能没装，或者包名/安装方式变了")
-    elif vers and TESTED_VERSION not in vers:
+    elif vers and not (vers & set(TESTED_VERSIONS)):
         res["warnings"].append(
-            "装的是 %s；工具只在 %s 上验证过（其他版本多半也能用，但要先看下面的读数）"
-            % ("/".join(sorted(vers)), TESTED_VERSION))
+            "装的是 %s；实际跑过完整流程的是 %s。存储结构没变的话照样能用，"
+            "先看下面的读数：库能读出来、有 .ldb 就说明结构一样"
+            % ("/".join(sorted(vers)), "、".join(TESTED_VERSIONS)))
 
     stores = find_stores()
     if not stores:
@@ -2457,8 +2462,8 @@ def cmd_doctor(args):
     print("\n应用包：")
     if r["versions"]:
         for v in r["versions"]:
-            mark = "（工具验证过的版本）" if v["version"] == r["tested"] else ""
-            print("  · %s%s" % (v["package"], mark))
+            mark = "（这个版本跑过完整流程）" if v["version"] in r.get("tested_list", []) else ""
+            print("  · %s %s%s" % (v["package"], v["version"], mark))
     else:
         print("  （没有）")
     print("\n本地库：")
@@ -2478,7 +2483,8 @@ def cmd_doctor(args):
         for w in r["warnings"]:
             print("  ! " + w)
     else:
-        print("  · 全部正常，和验证过的版本（%s）一致，可以放心备份/恢复。" % r["tested"])
+        print("  · 全部正常：库能读出来，结构和跑过完整流程的版本（%s）一致，可以放心备份/恢复。"
+              % r["tested"])
     return 0
 
 
