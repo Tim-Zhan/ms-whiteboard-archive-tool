@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -305,7 +305,7 @@ def doctor(progress=None):
             item["keys"], item["max_seq"] = len(kv), seq
         except Exception as e:  # noqa: BLE001
             item["keys"], item["max_seq"] = None, None
-            res["warnings"].append("%s 读不出来（%s）：存储格式可能变了，备份可以，融合别做"
+            res["warnings"].append("%s 读不出来（%s）：存储格式可能变了，备份仍可用"
                                    % (s["name"], e))
         logname = pick_log(s["path"])
         item["log"] = logname
@@ -314,19 +314,19 @@ def doctor(progress=None):
             item["log_records"], item["log_clean"] = recs, clean
             if not clean:
                 res["warnings"].append("%s 的日志尾部有半截记录（上次可能被强杀）；"
-                                       "融合会另建新日志，不受影响" % s["name"])
+                                       "读库时会按 LevelDB 规则忽略半截" % s["name"])
         else:
             item["log_records"], item["log_clean"] = 0, True
-            res["warnings"].append("%s 没有 .log（数据都在 .ldb 里）：融合会新建日志，可用"
+            res["warnings"].append("%s 没有 .log（数据都在 .ldb 里）：不影响备份与还原"
                                    % s["name"])
         mst = manifest_state(s["path"])
         item["manifest_log"] = (mst or {}).get("log_number")
         if not mst:
-            res["warnings"].append("%s 的 MANIFEST 读不懂：只能整库替换，别用融合" % s["name"])
+            res["warnings"].append("%s 的 MANIFEST 读不懂：只能整库替换，不要手工改库" % s["name"])
         comp = leveldb_comparator(s["path"])
         item["comparator"] = comp
         if comp and "Bytewise" not in comp:
-            res["warnings"].append("%s 用了非字节序比较器 %s：融合不安全，只能整库替换"
+            res["warnings"].append("%s 用了非字节序比较器 %s：读库结果可能不准，只用整库替换"
                                    % (s["name"], comp))
         if item["nonstandard"]:
             res["warnings"].append("%s 不是 SURFACE-* 命名，是按兜底规则认出来的，请确认它是白板的库"
@@ -596,9 +596,9 @@ def read_leveldb(dbdir, with_seq=False):
 
 
 # =============================================================================
-# 5b. 往 LevelDB 里追加数据（融合用）
-#     只做一件事：在现成的 .log 末尾追加合法的 journal 记录。
-#     不碰 SST、不碰 MANIFEST —— 让应用自己在下一次打开时把这些记录合并进库。
+# 5b. LevelDB journal 的读写工具
+#     2.3.0 起没有“往库里追加对象”的入口了（合并功能已移除），
+#     但 read_leveldb 校验日志记录用的还是这里的 CRC32C / varint / 分片逻辑。
 # =============================================================================
 _CRC32C_TABLE = None
 
@@ -827,7 +827,7 @@ def append_objects(dbdir, additions, log=None):
     log = log or (lambda m: None)
     st = manifest_state(dbdir)
     if not st:
-        raise RuntimeError("读不懂这个库的 MANIFEST，为安全起见不做融合")
+        raise RuntimeError("读不懂这个库的 MANIFEST，为安全起见不做任何追加写入")
 
     nums = []
     for n in os.listdir(dbdir):
@@ -932,48 +932,16 @@ def _asset_files(dbdir):
 
 
 def merge_store(base_dir, extra_dir, prefer="base", log=None):
-    """把 extra_dir 里的对象并进 base_dir（base 保留，缺的补上）。
+    """已停用。
 
-    prefer="base"    同一 key 两边都有时，留 base 的（当前这台机器为准）
-    prefer="extra"   留 extra 的（以要导入的存档为准）
+    曾经用来把 extra_dir 的对象并进 base_dir，但实测：白板应用不显示并进来的对象
+    （本地库没有“板列表”，也没有对象树的根，父节点全在库外），
+    所以“合并两份存档让两块板都出现”做不到。这个函数不再被任何界面或命令行调用，
+    只为兼容旧脚本保留导入名，调用会直接报错。
     """
-    log = log or (lambda m: None)
-    base_kv, base_seq = read_leveldb(base_dir, with_seq=True)
-    extra_kv, _ = read_leveldb(extra_dir, with_seq=True)
-    log("目标库 %d 对象，待并入 %d 对象" % (len(base_kv), len(extra_kv)))
-
-    add, conflicts = {}, 0
-    for k, v in extra_kv.items():
-        if k in base_kv:
-            conflicts += 1
-            if prefer == "extra" and v != base_kv[k]:
-                add[k] = v
-        else:
-            add[k] = v
-
-    copied = 0
-    for n in _asset_files(extra_dir):
-        dst = os.path.join(base_dir, n)
-        if not os.path.exists(dst):
-            shutil.copy2(os.path.join(extra_dir, n), dst)
-            copied += 1
-
-    if add:
-        n, seq, logname = append_objects(base_dir, add, log=log)
-    else:
-        n, seq, logname = 0, base_seq, None
-    log("新增 %d 个对象，冲突 %d 个（%s 优先），补入资产 %d 个"
-        % (n, conflicts, "目标库" if prefer == "base" else "存档", copied))
-    if logname:
-        log("写入日志 %s（序号从 %d 起）" % (logname, seq))
-
-    after, _ = read_leveldb(base_dir, with_seq=True)
-    missing = [k for k in extra_kv if k not in after]
-    log("融合后 %d 对象；核对：存档里的对象缺失 %d 个" % (len(after), len(missing)))
-    return {"base_before": len(base_kv), "extra": len(extra_kv), "added": n,
-            "conflicts": conflicts, "assets": copied, "after": len(after),
-            "missing": len(missing)}
-
+    raise RuntimeError(
+        "合并功能已移除：本地库不含“板列表”，并进来的对象不会被应用显示。"
+        "换机请整库替换（restore）。")
 
 
 _WEIRD_CHARS = set(")*}{~@^<>|`\\")
@@ -1695,13 +1663,11 @@ def do_verify(arc):
         cleanup_archive(tmp)
 
 
-def do_restore(arc, target=None, yes=False, force=False, progress=None, as_name=None,
-               keep_existing=False, prefer="base"):
+def do_restore(arc, target=None, yes=False, force=False, progress=None, as_name=None):
     log = progress or (lambda msg: None)
     root, tmp = load_archive(arc)
     try:
-        return _restore_from(root, target, yes, force, log, as_name,
-                             keep_existing=keep_existing, prefer=prefer)
+        return _restore_from(root, target, yes, force, log, as_name)
     finally:
         cleanup_archive(tmp)
 
@@ -2068,8 +2034,7 @@ def create_rollback_point(target=None, progress=None):
     return made
 
 
-def _restore_from(root, target, yes, force, log, as_name=None,
-                  keep_existing=False, prefer="base"):
+def _restore_from(root, target, yes, force, log, as_name=None):
     with open(os.path.join(root, INDEX_NAME), encoding="utf-8") as f:
         index = json.load(f)
     stores = index.get("stores") or []
@@ -2095,7 +2060,7 @@ def _restore_from(root, target, yes, force, log, as_name=None,
     now_vers = {v["version"] for v in app_versions() if v["version"]}
     if arc_vers and now_vers and not (arc_vers & now_vers):
         log("! 存档来自白板 %s，本机是 %s：版本不同，应用可能对旧库做格式升级；"
-            "更稳的做法是用“保留现有”的融合模式"
+            "建议先 ① 存一份现在的，再还原"
             % ("/".join(sorted(arc_vers)), "/".join(sorted(now_vers))))
 
     # 先看这台机器上白板当前用的是哪个库名（可能是 DESKTOP-XXX.50），
@@ -2131,23 +2096,10 @@ def _restore_from(root, target, yes, force, log, as_name=None,
         if not yes:
             raise RuntimeError("恢复会覆盖现有本地库，需要 --yes 确认")
 
-        keep = bool(keep_existing) and os.path.isdir(dest_base) and _looks_like_store(dest_base)
         if os.path.isdir(dest_base):
             safety_copy(dest_base, log)
-            if keep:
-                log("保留现有白板：改成“对象并集”，不再清空")
         ensure_dir(dest_base)
         src_base = os.path.join(root, "store", s["package"], s["name"])
-        if keep:
-            stats = merge_store(dest_base, src_base, prefer=prefer, log=log)
-            results.append({"store": s["name"], "dest": dest_base,
-                            "files": stats["added"], "merge": True,
-                            "checked": stats["extra"], "bad": stats["missing"]})
-            if stats["missing"]:
-                log("! 融合复核：存档里有 %d 个对象没进目标库" % stats["missing"])
-            else:
-                log("融合复核：存档 %d 个对象全部在目标库里" % stats["extra"])
-            continue
         n, stuck = replace_store(src_base, dest_base, log)
         if stuck:
             log("! 有 %d 个旧文件删不掉（应用可能还在运行），已继续覆盖" % stuck)
@@ -2183,10 +2135,13 @@ def _restore_from(root, target, yes, force, log, as_name=None,
 
 
 # =============================================================================
-# 5c. 两份存档融合成一份
+# 5c. 重扫存档目录、重建清单（修复用，命令行未暴露）
 # =============================================================================
 def rebuild_archive_index(arc, log=None):
-    """重新扫一遍存档目录，重建 manifest.json / index.json。融合后必须刷新。"""
+    """重新扫一遍存档目录，重建 manifest.json / index.json。
+
+    用于清单损坏时的修复：按磁盘上的实际文件重算大小与 SHA-256。
+    """
     log = log or (lambda m: None)
     entries, stores, boards = [], {}, []
     total = 0
@@ -2217,16 +2172,15 @@ def rebuild_archive_index(arc, log=None):
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "machine": os.environ.get("COMPUTERNAME", ""),
         "user": os.environ.get("USERNAME", ""),
-        "merged": True,
         "stores": [], "boards": [], "files": len(entries), "bytes": total,
     }
     for (pkg, name), rels in sorted(stores.items()):
         index["stores"].append({"package": pkg, "name": name,
-                                "source": "(融合)", "files": len(rels)})
+                                "source": "(重建)", "files": len(rels)})
     for rel in boards:
         p = os.path.join(arc, rel)
         index["boards"].append({"file": os.path.basename(rel), "rel": rel,
-                                "source": "(融合)", "size": os.path.getsize(p),
+                                "source": "(重建)", "size": os.path.getsize(p),
                                 "sha256": sha256_file(p), "kind": "ms"})
     with open(os.path.join(arc, MANIFEST_NAME), "w", encoding="utf-8") as f:
         json.dump({"tool": TOOL, "version": VERSION,
@@ -2238,69 +2192,9 @@ def rebuild_archive_index(arc, log=None):
     return index
 
 
-def do_merge_archives(arc_a, arc_b, out_root=None, progress=None, prefer="base"):
-    """把两份存档融合成一份新存档（不改动原来那两份）。
-
-    做法：以较新的那份为底，把另一份里“底里没有的对象”追加进它的日志。
-    """
-    log = progress or (lambda msg: None)
-    root_a, tmp_a = load_archive(arc_a)
-    root_b, tmp_b = load_archive(arc_b)
-    try:
-        idx_a = json.load(open(os.path.join(root_a, INDEX_NAME), encoding="utf-8"))
-        idx_b = json.load(open(os.path.join(root_b, INDEX_NAME), encoding="utf-8"))
-        # 新的是底（信息更新的那份保留原值）
-        if (idx_a.get("created") or "") >= (idx_b.get("created") or ""):
-            base_root, base_idx, extra_root, extra_idx = root_a, idx_a, root_b, idx_b
-        else:
-            base_root, base_idx, extra_root, extra_idx = root_b, idx_b, root_a, idx_a
-        log("底：%s（%s）" % (os.path.basename(base_root), base_idx.get("created")))
-        log("并入：%s（%s）" % (os.path.basename(extra_root), extra_idx.get("created")))
-
-        out_root = out_root or default_out_dir()
-        ensure_dir(out_root)
-        out = os.path.join(out_root, "MSWB-Merged-%s" % now_stamp())
-        if os.path.exists(out):
-            raise RuntimeError("目标目录已存在：%s" % out)
-        shutil.copytree(base_root, out)
-        log("新存档目录：%s" % out)
-
-        base_stores = {(s["package"], s["name"]): s for s in base_idx.get("stores") or []}
-        extra_stores = {(s["package"], s["name"]): s for s in extra_idx.get("stores") or []}
-        reports = []
-        for key, es in extra_stores.items():
-            dst_store = os.path.join(out, "store", key[0], key[1])
-            src_store = os.path.join(extra_root, "store", key[0], key[1])
-            if key in base_stores and os.path.isdir(dst_store):
-                log("融合本地库 %s / %s" % key)
-                st = merge_store(dst_store, src_store, prefer=prefer, log=log)
-                reports.append({"store": "%s/%s" % key, **st})
-            elif os.path.isdir(src_store):
-                shutil.copytree(src_store, dst_store, dirs_exist_ok=True)
-                log("本地库 %s / %s 只在这一份里，整体搬过来" % key)
-                reports.append({"store": "%s/%s" % key, "copied_only": True})
-
-        # 白板文件按文件名去重合并
-        nb = 0
-        src_boards = os.path.join(extra_root, "boards")
-        if os.path.isdir(src_boards):
-            dst_boards = ensure_dir(os.path.join(out, "boards"))
-            have = {os.path.basename(p).lower() for p in glob.glob(os.path.join(dst_boards, "*"))}
-            for p in glob.glob(os.path.join(src_boards, "*")):
-                if os.path.basename(p).lower() not in have:
-                    shutil.copy2(p, os.path.join(dst_boards, os.path.basename(p)))
-                    nb += 1
-        if nb:
-            log("并入白板文件 %d 个" % nb)
-
-        index = rebuild_archive_index(out, log)
-        log("注意：对象都在这一个库里了，但白板应用里不会因此多出一块板"
-            "（板列表不在本地库，本地只存对象子树）")
-        return {"out": out, "stores": reports, "boards_added": nb,
-                "files": index["files"], "bytes": index["bytes"]}
-    finally:
-        cleanup_archive(tmp_a)
-        cleanup_archive(tmp_b)
+# 合并两份存档（do_merge_archives）已在 2.3.0 移除。
+# 原因：本地库里没有“板列表”，也没有对象树的根，应用不会显示并进来的对象，
+# 所以“合并后两块板都出现”做不到。工具不再提供这一步，只做整库备份/还原/迁移。
 
 
 # =============================================================================
@@ -2495,21 +2389,13 @@ def cmd_list(args):
 def cmd_restore(args):
     res = do_restore(args.archive, target=args.to, yes=args.yes,
                      force=args.force, progress=lambda m: print("· " + m),
-                     as_name=getattr(args, "as_name", None),
-                     keep_existing=getattr(args, "keep_existing", False),
-                     prefer=("base" if getattr(args, "prefer", "base") == "base"
-                             else "extra"))
+                     as_name=getattr(args, "as_name", None))
     print("\n恢复完成")
     bad_total = 0
     for r in res:
-        if r.get("merge"):
-            print("  · %s → %s（融合：并入 %d 个对象，复核 %d 一致 / %d 不符）"
-                  % (r["store"], r["dest"], r["files"],
-                     r.get("checked", 0) - r.get("bad", 0), r.get("bad", 0)))
-        else:
-            print("  · %s → %s（%d 个文件，复核 %d 一致 / %d 不符）"
-                  % (r["store"], r["dest"], r["files"],
-                     r.get("checked", 0) - r.get("bad", 0), r.get("bad", 0)))
+        print("  · %s → %s（%d 个文件，复核 %d 一致 / %d 不符）"
+              % (r["store"], r["dest"], r["files"],
+                 r.get("checked", 0) - r.get("bad", 0), r.get("bad", 0)))
         bad_total += r.get("bad", 0)
     print("若白板应用仍显示旧内容，请完全退出后重开。")
     return 1 if bad_total else 0
@@ -2557,24 +2443,6 @@ def cmd_rollback(args):
     return 1 if bad else 0
 
 
-def cmd_merge(args):
-    st = do_merge_archives(args.a, args.b, out_root=args.out,
-                           prefer=args.prefer, progress=lambda m: print("· " + m))
-    print("\n融合完成：%s" % st["out"])
-    print("  文件 %d 个，%s" % (st["files"], human_size(st["bytes"])))
-    for r in st["stores"]:
-        if r.get("copied_only"):
-            print("  · %s：只在一边，整体搬过来" % r["store"])
-        else:
-            print("  · %s：%d + %d → %d（冲突 %d，补资产 %d）"
-                  % (r["store"], r["base_before"], r["extra"], r["after"],
-                     r["conflicts"], r["assets"]))
-    print("\n注意：合并只保证对象都在这一个库里，不会让白板应用多出一块板。")
-    print("      应用的白板列表不在本地库里（本地只存对象子树，父节点在远端），")
-    print("      所以第二块板不会显示出来。要“换机后看到原来的板”，用整库还原。")
-    return 0
-
-
 def cmd_dump(args):
     st = do_dump(args.store, args.out, progress=lambda m: print("· " + m))
     print("\n导出目录：%s" % st["out"])
@@ -2604,13 +2472,13 @@ def cmd_doctor(args):
                   % (s["log"], s["log_records"],
                      "收尾干净" if s["log_clean"] else "尾部不干净"))
         else:
-            print("    日志：没有（融合不可用）")
+            print("    日志：没有（不影响备份与还原）")
     print("\n结论：")
     if r["warnings"]:
         for w in r["warnings"]:
             print("  ! " + w)
     else:
-        print("  · 全部正常，和验证过的版本（%s）一致，可以放心备份/恢复/融合。" % r["tested"])
+        print("  · 全部正常，和验证过的版本（%s）一致，可以放心备份/恢复。" % r["tested"])
     return 0
 
 
@@ -2883,10 +2751,6 @@ def build_parser():
                    help="强制写到这个名字的库目录（默认自动跟随应用当前用的目录名）")
     p.add_argument("--yes", action="store_true", help="确认覆盖")
     p.add_argument("--force", action="store_true", help="本地库被占用时强制继续")
-    p.add_argument("--keep-existing", action="store_true",
-                   help="保留本机现有白板：把存档里的对象并进来，而不是整库替换")
-    p.add_argument("--prefer", choices=("base", "archive"), default="base",
-                   help="融合时同一个对象两边都有，留哪边（base=本机，archive=存档）")
     p.set_defaults(func=cmd_restore)
 
     p = sub.add_parser("mark", help="手动存一个回档点（随时能退回到这一刻）")
@@ -2900,14 +2764,6 @@ def build_parser():
     p.add_argument("--yes", action="store_true", help="确认回退")
     p.add_argument("--force", action="store_true", help="本地库被占用时强制继续")
     p.set_defaults(func=cmd_rollback)
-
-    p = sub.add_parser("merge", help="把两份存档融合成一份新存档")
-    p.add_argument("a")
-    p.add_argument("b")
-    p.add_argument("-o", "--out", help="输出根目录（默认 文档\\MSWB-存档）")
-    p.add_argument("--prefer", choices=("base", "extra"), default="base",
-                   help="同一对象两边都有时留哪边（base=较新那份，extra=较旧那份）")
-    p.set_defaults(func=cmd_merge)
 
     p = sub.add_parser("dump", help="解析本地库")
     p.add_argument("--store", help="本地库目录（默认自动找第一个）")
