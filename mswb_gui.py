@@ -237,18 +237,14 @@ class App(tk.Tk):
         self._big_btn(grid, "④ 从别的电脑导入",
                       "选那个文件，自动校验，<br>再还原到这台电脑。",
                       self.quick_import, 1, 1, "#b8621b")
-        self._big_btn(grid, "⑤ 合并两份存档",
-                      "把两份存档的对象合成一份（原来两份不动）。\n"
-                      "只保证对象都在、不丢；应用里不会多出一块板。",
-                      self.quick_merge, 2, 0, "#0f7b8a", colspan=2)
-        self._big_btn(grid, "⑥ 一键回退",
+        self._big_btn(grid, "⑤ 一键回退",
                       "用错了、看着不对？退回上一次操作前的样子。\n"
                       "每次改动白板之前都自动留了底，随时能退。",
-                      self.quick_rollback, 3, 0, "#8a3b3b")
-        self._big_btn(grid, "⑦ 存一个回档点",
+                      self.quick_rollback, 2, 0, "#8a3b3b")
+        self._big_btn(grid, "⑥ 存一个回档点",
                       "手动记一下现在这个样子（大改之前点）。\n"
-                      "以后在 ⑥ 的列表里随时能退回来。",
-                      self.quick_mark, 3, 1, "#4a5568")
+                      "以后在 ⑤ 的列表里随时能退回来。",
+                      self.quick_mark, 2, 1, "#4a5568")
 
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(18, 0))
@@ -263,6 +259,9 @@ class App(tk.Tk):
         ttk.Label(f, text="一句话：官方白板没有“导出/导入”按钮，本工具管的是整份本地库；"
                          "换机想看到原来的板，就用 ③ 打包 + ④ 导入整库替换。",
                   style="Hint.TLabel").pack(anchor="w", pady=(16, 0))
+        ttk.Label(f, text="没有“合并两份存档”这个功能：白板本地库里没有板列表，"
+                         "把两份对象并到一起，应用也不会多显示一块板——这件事做不到，所以不做。",
+                  style="Hint.TLabel", wraplength=940, justify="left").pack(anchor="w", pady=(4, 0))
         ttk.Label(f, text="本工具与微软无关，按“原样”提供、不担保结果；它直接改白板本地库，"
                          "请自己额外多存几份 ① 存档。详见“这工具能做什么”里的免责声明。",
                   style="Hint.TLabel", wraplength=940, justify="left").pack(
@@ -300,10 +299,10 @@ class App(tk.Tk):
             line2 = "还没有存档 —— 先点“① 保存存档”。"
         rb = mswb.list_rollbacks()
         if rb:
-            line3 = "可回退：%d 个时间点，最近一次是 %s（点“⑥ 一键回退”）" % (
+            line3 = "可回退：%d 个时间点，最近一次是 %s（点“⑤ 一键回退”）" % (
                 len(rb), rb[0]["when"][:16])
         else:
-            line3 = "可回退：暂时没有（还原 / 导入 / 合并 之前会自动留底）"
+            line3 = "可回退：暂时没有（还原 / 导入 之前会自动留底）"
         self.lbl_state.configure(text=line1 + "\n" + line2 + "\n" + line3)
 
     def quick_backup(self):
@@ -357,16 +356,6 @@ class App(tk.Tk):
         top.wait_window()
         return picked["i"]
 
-    def _ask_keep(self):
-        """True=融合保留现有；False=整库替换；None=取消。"""
-        return messagebox.askyesnocancel(
-            "这台电脑上现在的白板怎么办",
-            "是：保留现有数据，把存档对象并进来（不删东西）\n"
-            "　　注意：应用里不会因此多出一块板，只是对象都留在库里\n\n"
-            "否：整库替换成存档里的（换机就用这个）\n"
-            "　　现在这台机器上的白板会被换掉（会先另存一份，可一键回退）\n\n"
-            "取消：什么都不做")
-
     def _apply(self, path, label):
         if whiteboard_running():
             if not messagebox.askyesno(
@@ -376,13 +365,10 @@ class App(tk.Tk):
             if not close_whiteboard():
                 messagebox.showwarning("退不掉", "白板没退干净，请手动退出后再试。")
                 return
-        keep = self._ask_keep()
-        if keep is None:
-            return
         if not messagebox.askyesno(
                 "确认" + label,
-                "将把这份存档%s本机白板数据：\n\n%s\n\n当前数据会自动另存一份，可回退。继续吗？"
-                % ("并入" if keep else "覆盖", path)):
+                "将把本机白板数据整库替换成这份存档：\n\n%s\n\n"
+                "这台机器上现有的白板会被换掉（会先另存一份，可一键回退）。继续吗？" % path):
             return
 
         def job(log):
@@ -390,27 +376,18 @@ class App(tk.Tk):
             if v["problems"]:
                 raise RuntimeError("这份存档校验不通过（不符 %d，缺失 %d），不敢用。"
                                    % (v["bad"], v["missing"]))
-            return mswb.do_restore(path, yes=True, progress=log, keep_existing=keep)
+            return mswb.do_restore(path, yes=True, progress=log)
 
         def done(res):
             self.refresh_quick()
-            lines = []
-            for x in res:
-                if x.get("merge"):
-                    lines.append("%s\n　并入 %d 个对象，复核 %d 一致 / %d 不符"
-                                 % (x["dest"], x["files"],
-                                    x.get("checked", 0) - x.get("bad", 0), x.get("bad", 0)))
-                else:
-                    lines.append("%s\n　%d 个文件，复核 %d 一致 / %d 不符"
-                                 % (x["dest"], x["files"],
-                                    x.get("checked", 0) - x.get("bad", 0), x.get("bad", 0)))
+            lines = ["%s\n　%d 个文件，复核 %d 一致 / %d 不符"
+                     % (x["dest"], x["files"],
+                        x.get("checked", 0) - x.get("bad", 0), x.get("bad", 0))
+                     for x in res]
             messagebox.showinfo(label + "完成", "\n\n".join(lines) +
-                                ("\n\n对象已经并进去了，但应用里不会多出一块白板——"
-                                 "板列表不在本地库里。\n想看到“另一台机器那块板”的完整样子，"
-                                 "请改用整库替换（%s → 选“否”）。" % label if keep else "") +
                                 "\n\n现在打开微软白板看看。\n"
                                 "板子不对、少了、或者不想要这次的结果？"
-                                "点“⑥ 一键回退”，退回这次操作之前的样子。")
+                                "点“⑤ 一键回退”，退回这次操作之前的样子。")
 
         self.run(job, "正在" + label, done)
 
@@ -427,56 +404,6 @@ class App(tk.Tk):
                 return
             c = cands[i]
         self._apply(c["path"], "还原")
-
-    def quick_merge(self):
-        cands = list_local_backups()
-        if len(cands) < 2:
-            messagebox.showinfo(
-                "需要两份存档",
-                "这个功能是把两份存档合成一份。\n现在只有 %d 份，先各机器都存一份再来。"
-                % len(cands))
-            return
-        i = self._choose_backup(cands, "第一份（A）：")
-        if i is None:
-            return
-        a = cands[i]
-        rest = [c for j, c in enumerate(cands) if j != i]
-        k = self._choose_backup(rest, "第二份（B）：")
-        if k is None:
-            return
-        b = rest[k]
-        if not messagebox.askyesno(
-                "确认合并",
-                "把这两份合成一份新存档（原来两份不动）：\n\n"
-                "A　%s（%s）\nB　%s（%s）\n\n"
-                "先说清楚：合的是“对象”，不是“板子”。\n"
-                "两边的对象都会留在新库里、逐条可核对；但微软白板里不会因此\n"
-                "多出一块板——白板列表不在本地库里，应用只显示它自己知道的那块。\n\n"
-                "如果目的是“换台电脑后看到这台机器的板”，别用 ⑤，用 ③ 打包 + ④ 导入。\n\n继续吗？"
-                % (fmt_time(a["mtime"]), mswb.human_size(a["bytes"]),
-                   fmt_time(b["mtime"]), mswb.human_size(b["bytes"]))):
-            return
-
-        def job(log):
-            st = mswb.do_merge_archives(a["path"], b["path"], progress=log)
-            v = mswb.do_verify(st["out"])
-            return st, v
-
-        def done(r):
-            st, v = r
-            self.refresh_quick()
-            ok = not v["problems"]
-            msg = ("合并好了：\n%s\n\n文件 %d 个，%s\n校验：完好 %d，不符 %d，缺失 %d\n\n%s"
-                   % (st["out"], st["files"], mswb.human_size(st["bytes"]),
-                      v["ok"], v["bad"], v["missing"],
-                      ("两边的对象都在这一个库里了，逐条可核对。\n"
-                       "但打开白板不会多出一块板——白板列表不在本地库里，这一点工具改不了。\n"
-                       "以后想用它：点 ② 还原，或 ④ 导入 → 选“否”再选这个文件夹。"
-                       if ok else "这份新存档有问题，先别用，请把这段贴到项目 issue。")))
-            if messagebox.askyesno("合并完成", msg + "\n\n现在就用它放到本机白板吗？"):
-                self._apply(st["out"], "放置")
-
-        self.run(job, "正在合并两份存档", done)
 
     def quick_pack(self):
         cands = [c for c in list_local_backups() if c["kind"] == "目录"]
@@ -508,7 +435,7 @@ class App(tk.Tk):
         src = messagebox.askyesnocancel(
             "导入什么",
             "是：选打包文件（.mswbpack / .zip）\n"
-            "否：选存档文件夹（⑤ 融合出来的就是文件夹）\n"
+            "否：选存档文件夹（一份以前的存档目录也行）\n"
             "取消：不导入")
         if src is None:
             return
@@ -574,7 +501,7 @@ class App(tk.Tk):
             messagebox.showinfo(
                 "回档点已创建",
                 "存好了：%d 个库，共 %d 个文件，%s。\n\n"
-                "以后想回到现在这个状态：点 ⑥ 一键回退，选「%s（手动）」。\n\n"
+                "以后想回到现在这个状态：点 ⑤ 一键回退，选「%s（手动）」。\n\n"
                 "（这份点和现在用的库在同一个目录，随白板数据放在 LocalState 下）"
                 % (len(res), files, mswb.human_size(sum(r["bytes"] for r in res)), when))
 
@@ -585,7 +512,7 @@ class App(tk.Tk):
         if not groups:
             messagebox.showinfo(
                 "还没有可回退的时间点",
-                "工具只会在“改动白板”之前自动留底（② 还原 / ④ 导入 / ⑤ 合并 都会留）。\n\n"
+                "工具只会在“改动白板”之前自动留底（② 还原 / ④ 导入 都会留）。\n\n"
                 "这台机器上还没有这类记录。\n"
                 "如果你现在就想存一个能回来的点，先点“① 保存存档”。")
             return
@@ -623,7 +550,7 @@ class App(tk.Tk):
             messagebox.showinfo(
                 "回退完成" if not bad else "回退完成（有文件对不上）",
                 "\n\n".join(lines) +
-                "\n\n现在打开微软白板看看。\n不满意可以再点一次 ⑥ 退回更早的时间点。")
+                "\n\n现在打开微软白板看看。\n不满意可以再点一次 ⑤ 退回更早的时间点。")
 
         self.run(job, "正在回退", done)
 
@@ -644,7 +571,7 @@ class App(tk.Tk):
                     s["log"], s["log_records"],
                     "收尾干净" if s["log_clean"] else "尾部不干净（会按 LevelDB 规则丢弃半截）"))
             else:
-                lines.append("　日志：没有（合并时会自动新建一个）")
+                lines.append("　日志：没有（不影响备份与还原）")
         vers = "、".join(sorted({v["version"] for v in r["versions"] if v["version"]})) or "未知"
         if r["warnings"]:
             body = "有 %d 条要注意：\n\n%s" % (len(r["warnings"]), "\n".join("· " + w for w in r["warnings"]))
@@ -1175,8 +1102,8 @@ ABOUT = """MSWB 存档工具 v%s
 零、免责声明（请先看这段）
    本工具是第三方开源工具，与微软（Microsoft）无关，未获其授权或背书。
    它直接读写白板应用的本地数据库；微软不保证第三方写入的数据一定被接受，
-   也不保证升级/降级后仍然兼容。工具会尽力保护数据（改前自动留底、⑥ 一键回退、
-   ⑦ 手动回档点），但“留底成功”不等于“一定能救回来”——请自己另外多存几份 ① 存档。
+   也不保证升级/降级后仍然兼容。工具会尽力保护数据（改前自动留底、⑤ 一键回退、
+   ⑥ 手动回档点），但“留底成功”不等于“一定能救回来”——请自己另外多存几份 ① 存档。
    本工具按“原样”提供，不附带任何担保；数据丢失、白板损坏等后果由使用者自行承担。
 
 一、三个前提（都经过实测）
@@ -1207,19 +1134,18 @@ ABOUT = """MSWB 存档工具 v%s
 
 四、能力边界
    · 不做“假装成功”：不能转的会直接说不能转，不生成打不开的文件糊弄人。
-   · 凡是会改动本地库的操作（② 还原 / ④ 导入 / ⑤ 合并后放回），动手之前先把整个库
+   · 凡是会改动本地库的操作（② 还原 / ④ 导入），动手之前先把整个库
      另存一份 <库名>.pre-restore-<时间戳>，复制完核对文件数，对不上就中止、不碰数据。
-     不满意就点 ⑥ 一键回退，整库退回去；回退本身也会先留底，所以退错了还能再退回来。
-   · 想主动记住“现在这个样子”，点 ⑦ 存一个回档点（随时点、点多少个都行），
-     它会以 `<库名>.rollback-<时间>` 出现在 ⑥ 的列表里。
-   · 白板列表过去由云端主导。个人版云同步停掉之后，本地库很可能就是唯一数据源；
-     但这一层尚未验证：官方应用停在“登录以使用”页面，无法进入应用内确认。
-   · ⑤ 合并：把另一份存档里“这台机器没有的对象”追加进库的日志（LevelDB journal），
-     对象并集完整、逐对象可核对。**但合并不会让白板里多出一块板**——这是应用的存储模型
-     决定的，不是本工具的 bug：本地库只存对象，不存“有几块板、每块板叫什么、对象归属哪块板”
-     （实测：库里 727,232 个对象，父节点全在库外，本地找不到任何树根或板列表；
-     settings.dat 只有两个空键，*.storage 里没有板记录）。所以“第二块板显示出来”做不到，
-     换机请走 ③ 打包 + ④ 导入的整库替换。合并的价值在于：把两边对象都留在库里、不丢。
+     不满意就点 ⑤ 一键回退，整库退回去；回退本身也会先留底，所以退错了还能再退回来。
+   · 想主动记住“现在这个样子”，点 ⑥ 存一个回档点（随时点、点多少个都行），
+     它会以 `<库名>.rollback-<时间>` 出现在 ⑤ 的列表里。
+   · **没有“合并两份存档”这个功能。** 不是省略，是做不到：本地库只存对象，
+     不存“有几块板、每块板叫什么、对象归属哪块板”。实测一份 727,232 个对象的库，
+     键长只有 8/24/26 字节，每个对象的父指针都指向库外（450,119 个对象来自 25,730 个
+     库外父节点），本地找不到任何树根；Settings\\settings.dat 挂载后只有两个空键，
+     LocalState\\*.storage 的 properties 表 0 行。所以把两份对象并到一起，应用也不会多显示
+     一块板。2.3.0 起这一步已从工具里移除，只留这条说明。
+   · 换机要“看到原来的板”，只有整库替换一条路：③ 打包 → ④ 导入。
    · 换机后应用里到底显示哪块板，取决于应用从云端拿到的状态；个人版云同步停掉后，
      这一层无法在本地验证（应用停在登录页），只能以“登录后实际看到什么”为准。
    · SVG 进官方应用：官方没有 SVG 通道，能走的是「插入 → 图片」；
@@ -1232,7 +1158,7 @@ ABOUT = """MSWB 存档工具 v%s
 
 六、命令行
    图形界面能做的事，命令行都能做，方便写脚本：
-     mswb scan / backup / verify / restore / merge / rollback / pack / unpack / dump / check / info / export / build / svg / selftest / doctor
+     mswb scan / backup / verify / restore / rollback / mark / pack / unpack / dump / check / info / export / build / svg / selftest / doctor
    （rollback --list 看有哪些时间点；rollback --yes 退回最近一次操作之前）
 """ % mswb.VERSION
 
