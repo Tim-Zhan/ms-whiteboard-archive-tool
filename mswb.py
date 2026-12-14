@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.3.2"
+VERSION = "2.3.3"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -296,8 +296,8 @@ def doctor(progress=None):
     stores = find_stores()
     if not stores:
         res["warnings"].append(
-            "没找到本地库目录：这个版本可能换了存储位置或存储方式，先别备份/覆盖，"
-            "请把这段信息贴到项目 issue")
+            "未找到本地库目录：该版本可能变更了存储位置或方式，请勿备份或覆盖，"
+            "并将以下信息提交至项目 issue")
     for s in stores:
         log("检查 %s / %s …" % (s["package"], s["name"]))
         item = {"package": s["package"], "name": s["name"], "path": s["path"],
@@ -1730,7 +1730,7 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
             p = os.path.join(base_dir, n)
             if n.lower() in ("config",):
                 continue
-            # 恢复时留下的留底目录也“像个库”，绝不能当成应用在用的那个
+            # 恢复时留下的备份目录也“像个库”，绝不能当成应用在用的那个
             low = n.lower()
             if any(tag in low for tag in BACKUP_TAGS):
                 continue
@@ -1790,7 +1790,7 @@ def _check_space(need, path):
 
 
 def safety_copy(src, log=None):
-    """改动前把整个库复制到同级 <库名>.pre-restore-<时间戳>，返回留底目录。
+    """改动前把整个库复制到同级 <库名>.pre-restore-<时间戳>，返回备份目录。
 
     这是“一键回退”的原料：复制完会核对文件数，对不上就抛错中止——
     宁可不动，也不留一份不完整的底。
@@ -1809,13 +1809,13 @@ def safety_copy(src, log=None):
         want = sum(len(f) for _d, _s, f in os.walk(src))
         got = sum(len(f) for _d, _s, f in os.walk(dst))
         if got != want:
-            raise RuntimeError("留底不完整（%d/%d 个文件）" % (got, want))
+            raise RuntimeError("备份不完整（%d/%d 个文件）" % (got, want))
     except BaseException as e:  # noqa: BLE001
-        # 半份留底比没有更危险（看着像能回退，其实不全），直接清掉再报错
+        # 半份备份比没有更危险（看着像能回退，其实不全），直接清掉再报错
         shutil.rmtree(dst, ignore_errors=True)
-        raise RuntimeError("留底失败（%s：%s）。为了不动你的数据，已中止；"
-                           "原库没有被修改" % (type(e).__name__, e)) from None
-    log("已把现有数据另存到 %s（%d 个文件，%s），出问题可一键回退"
+        raise RuntimeError("备份失败（%s：%s）。为避免修改数据，已中止；"
+                           "原库未被修改" % (type(e).__name__, e)) from None
+    log("已将现有数据另存至 %s（%d 个文件，%s），可恢复"
         % (os.path.basename(dst), got, human_size(need)))
     return dst
 
@@ -1858,7 +1858,7 @@ def replace_store(src, dest, log=None):
 
 
 def _stamp_ts(stamp):
-    """把 20261213-180301 这种留底时间戳换成秒；解析不了给 0。"""
+    """把 20261213-180301 这种备份时间戳换成秒；解析不了给 0。"""
     try:
         return int(time.mktime(time.strptime(stamp[:15], "%Y%m%d-%H%M%S")))
     except (ValueError, OverflowError):
@@ -1866,7 +1866,7 @@ def _stamp_ts(stamp):
 
 
 def list_rollbacks(target=None):
-    """列出“改动前自动留底”的时间点，按时间从新到旧。
+    """列出“改动前自动备份”的时间点，按时间从新到旧。
 
     一次操作会给主包和优化包各留一份，两者时间戳通常完全相同（偶尔差一两秒），
     按时间戳合并成一个时间点看。同一个包里出现两份，一定是另一次操作，不混。
@@ -1923,8 +1923,8 @@ def pick_rollback(stamp=None, target=None):
     """按时间点挑一组回退原料；不给就取最近一组。"""
     groups = list_rollbacks(target)
     if not groups:
-        raise RuntimeError("没有可回退的时间点（工具只在改动白板之前自动留底，"
-                           "这台机器上还没有这类记录）")
+        raise RuntimeError("无可用的历史版本（备份仅在写入前自动创建，"
+                           "本机暂无此类记录）")
     if not stamp:
         return groups[0]
     digits = "".join(ch for ch in stamp if ch.isdigit())
@@ -1937,7 +1937,7 @@ def pick_rollback(stamp=None, target=None):
 
 def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
                 stamp=None):
-    """把白板退回到某次操作前的自动留底。
+    """把白板退回到某次操作前的自动备份。
 
     回退本身也会先留一份底，所以“退错了”还能再退回来。
     """
@@ -1945,7 +1945,7 @@ def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
     if group is None or isinstance(group, str):
         group = pick_rollback(group or stamp, target)
     if not yes:
-        raise RuntimeError("回退会覆盖当前本地库，需要 --yes 确认")
+        raise RuntimeError("恢复将覆盖当前本地库，需 --yes 确认")
     results = []
     for it in group["items"]:
         base_dir = _pack_base(it["package"], target)
@@ -1987,7 +1987,7 @@ def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
 def create_rollback_point(target=None, progress=None):
     """手动存一个回档点：把应用正在用的库整份复制成 <库名>.rollback-<时间戳>。
 
-    和自动留底放在一起，⑥ 一键回退里能看到、能选。
+    和自动备份放在一起，⑥ 一键回退里能看到、能选。
     """
     log = progress or (lambda m: None)
     base = target or packages_root()
@@ -2368,7 +2368,7 @@ def cmd_verify(args):
     print("完好：%d　不符：%d　缺失：%d" % (r["ok"], r["bad"], r["missing"]))
     for kind, rel in r["problems"][:40]:
         print("  ! %s：%s" % (kind, rel))
-    print("\n结论：%s" % ("备份完整，可以放心" if not r["problems"] else "备份有问题，见上"))
+    print("\n结论：%s" % ("存档完整，校验通过" if not r["problems"] else "存档存在问题，详见上文"))
     return 0 if not r["problems"] else 2
 
 
@@ -2421,10 +2421,10 @@ def cmd_rollback(args):
     if args.list:
         gs = list_rollbacks(args.to)
         if not gs:
-            print("这台机器上还没有可回退的时间点。")
-            print("（工具只会在改动白板之前自动留底：还原 / 导入 / 放回 都会留。）")
+            print("本机暂无可恢复的历史版本。")
+            print("（备份仅在写入操作前自动创建：还原、导入均会创建。）")
             return 0
-        print("可回退的时间点（越靠上越新）：")
+        print("可恢复的历史版本（按时间倒序）：")
         for i, g in enumerate(gs):
             print("  [%d] %s%s   %d 个库  %d 个文件  %s"
                   % (i, g["when"], "（手动点）" if g.get("manual") else "",
@@ -2433,7 +2433,7 @@ def cmd_rollback(args):
                 print("        %s" % it["path"])
         return 0
     if not args.yes:
-        print("回退会覆盖当前本地库。确认请加 --yes。\n先用 rollback --list 看看有哪些时间点。")
+        print("恢复将覆盖当前本地库。确认请追加 --yes。\n可使用 rollback --list 查看可用时间点。")
         return 2
     res = do_rollback(stamp=args.stamp, target=args.to, yes=True,
                       force=args.force, progress=lambda m: print("· " + m))
@@ -2444,7 +2444,7 @@ def cmd_rollback(args):
         print("    %d 个文件，复核 %d 一致 / %d 不符"
               % (r["files"], r["checked"] - r["bad"], r["bad"]))
         bad += r["bad"]
-    print("\n现在打开白板看看。不合适的话还能退到更早的时间点（回退前也自动留了底）。")
+    print("\n请启动 Microsoft Whiteboard 确认结果。如需其他版本，可恢复至更早的时间点（恢复前亦自动备份）。")
     return 1 if bad else 0
 
 
@@ -2462,7 +2462,7 @@ def cmd_doctor(args):
     print("\n应用包：")
     if r["versions"]:
         for v in r["versions"]:
-            mark = "（这个版本跑过完整流程）" if v["version"] in r.get("tested_list", []) else ""
+            mark = "（已验证）" if v["version"] in r.get("tested_list", []) else ""
             print("  · %s %s%s" % (v["package"], v["version"], mark))
     else:
         print("  （没有）")
@@ -2475,7 +2475,7 @@ def cmd_doctor(args):
         if s["log"]:
             print("    日志 %s：%d 条记录，%s"
                   % (s["log"], s["log_records"],
-                     "收尾干净" if s["log_clean"] else "尾部不干净"))
+                     "完整" if s["log_clean"] else "尾部不干净"))
         else:
             print("    日志：没有（不影响备份与还原）")
     print("\n结论：")
@@ -2483,7 +2483,7 @@ def cmd_doctor(args):
         for w in r["warnings"]:
             print("  ! " + w)
     else:
-        print("  · 全部正常：库能读出来，结构和跑过完整流程的版本（%s）一致，可以放心备份/恢复。"
+        print("  · 全部正常：库读取正常，结构与此前完成全流程验证的版本（%s）一致，可执行备份与恢复。"
               % r["tested"])
     return 0
 
@@ -2660,7 +2660,7 @@ def do_unpack(pack_path, out_dir=None, progress=None):
 def cmd_pack(args):
     out = do_pack(args.archive, args.output, progress=lambda m: print("· " + m))
     print("\n迁移包：%s（%s）" % (out, human_size(os.path.getsize(out))))
-    print("拷到另一台机器后：mswb unpack \"%s\" -o D:\\某目录" % os.path.basename(out))
+    print("在目标设备上执行：mswb unpack \"%s\" -o D:\\某目录" % os.path.basename(out))
     return 0
 
 
@@ -2730,7 +2730,7 @@ def cmd_selftest(args):
 
 def build_parser():
     ap = argparse.ArgumentParser(
-        prog="mswb", description="%s — 微软白板存档备份 / 迁移 / 导入导出" % TOOL)
+        prog="mswb", description="%s — Microsoft Whiteboard 本地数据备份与迁移" % TOOL)
     ap.add_argument("-v", "--version", action="version", version="%s %s" % (TOOL, VERSION))
     sub = ap.add_subparsers(dest="cmd")
 
@@ -2759,11 +2759,11 @@ def build_parser():
     p.add_argument("--force", action="store_true", help="本地库被占用时强制继续")
     p.set_defaults(func=cmd_restore)
 
-    p = sub.add_parser("mark", help="手动存一个回档点（随时能退回到这一刻）")
+    p = sub.add_parser("mark", help="创建还原点（记录当前数据状态）")
     p.add_argument("--to", help="包目录（默认本机 %LOCALAPPDATA%\\Packages）")
     p.set_defaults(func=cmd_mark)
 
-    p = sub.add_parser("rollback", help="一键回退：把白板退回某次操作前自动留的底")
+    p = sub.add_parser("rollback", help="恢复历史版本（回到某次写入前的状态）")
     p.add_argument("stamp", nargs="?", help="时间点，可只写前几位（如 20261213）；不给就用最近一个")
     p.add_argument("--list", action="store_true", help="只列出来，不动数据")
     p.add_argument("--to", help="包目录（默认本机 %LOCALAPPDATA%\\Packages）")
@@ -2815,7 +2815,7 @@ def build_parser():
     p = sub.add_parser("selftest", help="自检")
     p.set_defaults(func=cmd_selftest)
 
-    p = sub.add_parser("doctor", help="兼容性自检（换版本前后跑一下）")
+    p = sub.add_parser("doctor", help="兼容性检查（版本变更前后执行）")
     p.set_defaults(func=cmd_doctor)
     return ap
 
