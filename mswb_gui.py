@@ -26,13 +26,38 @@ FONT = ("Microsoft YaHei UI", 9)
 FONT_B = ("Microsoft YaHei UI", 9, "bold")
 FONT_T = ("Microsoft YaHei UI", 15, "bold")
 
+DISCLAIMER = """使用须知 / 免责声明
+
+1. 本工具是第三方开源工具，与微软（Microsoft）无关，未获其授权或背书；
+   Microsoft Whiteboard 是微软的商标。
+
+2. 它直接读写微软白板应用的本地数据库（LevelDB）。任何直接改库的操作都有风险：
+   微软不保证第三方写入的数据一定被应用接受，也不保证应用升级/降级后仍然兼容。
+
+3. 工具会尽力保护数据：每次改库之前自动整库留底并核对文件数（对不上就中止），
+   并提供「一键回退」和「手动回档点」。但“留底成功”不等于“一定能救回来”。
+   请自己另外多存几份 ① 存档，最好放在不同磁盘或网盘。
+
+4. 请在使用前自行确认你有权处理这些数据。因使用本工具造成的数据丢失、
+   白板损坏、业务中断或其他任何后果，由使用者自行承担，作者不承担任何责任。
+
+5. 本工具按“原样”（AS IS）提供，不附带任何明示或暗示的担保。
+   如果你不同意以上条款，请不要使用。
+
+点“我已知悉”继续使用。"""
+
+
+def _ack_path():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "MSWB-ArchiveTool", "disclaimer-ack.txt")
+
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE + " v" + mswb.VERSION)
-        self.geometry("1000x760")
-        self.minsize(900, 660)
+        self.geometry("1010x930")
+        self.minsize(920, 700)
         try:
             self.iconbitmap(default="")
         except Exception:
@@ -46,6 +71,20 @@ class App(tk.Tk):
         self.refresh_sources()
         self.after(120, self.refresh_quick)
         self.after(80, self._poll)
+        self.after(260, self._ask_disclaimer)
+
+    def _ask_disclaimer(self):
+        """第一次打开时把免责声明摆出来；同意过就不再打扰。"""
+        p = _ack_path()
+        if os.path.isfile(p):
+            return
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("acknowledged " + time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
+        except OSError:
+            pass
+        messagebox.showinfo("使用须知 / 免责声明", DISCLAIMER)
 
     # ---------------- 外观 ----------------
     def _style(self):
@@ -202,6 +241,14 @@ class App(tk.Tk):
                       "把两份存档合成一份（原来两份不动）。\n"
                       "机器 A 的板子 + 机器 B 的板子，一次带走。",
                       self.quick_merge, 2, 0, "#0f7b8a", colspan=2)
+        self._big_btn(grid, "⑥ 一键回退",
+                      "用错了、看着不对？退回上一次操作前的样子。\n"
+                      "每次改动白板之前都自动留了底，随时能退。",
+                      self.quick_rollback, 3, 0, "#8a3b3b")
+        self._big_btn(grid, "⑦ 存一个回档点",
+                      "手动记一下现在这个样子（大改之前点）。\n"
+                      "以后在 ⑥ 的列表里随时能退回来。",
+                      self.quick_mark, 3, 1, "#4a5568")
 
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(18, 0))
@@ -216,16 +263,20 @@ class App(tk.Tk):
         ttk.Label(f, text="一句话：官方白板没有“导出/导入”按钮，本工具管的是整份本地库；"
                          "两台机器的板子都想留下，就点 ⑤ 合并。",
                   style="Hint.TLabel").pack(anchor="w", pady=(16, 0))
+        ttk.Label(f, text="本工具与微软无关，按“原样”提供、不担保结果；它直接改白板本地库，"
+                         "请自己额外多存几份 ① 存档。详见“这工具能做什么”里的免责声明。",
+                  style="Hint.TLabel", wraplength=940, justify="left").pack(
+            anchor="w", pady=(6, 0))
 
     def _big_btn(self, parent, title, desc, cmd, r, c, color, colspan=1):
         box = tk.Frame(parent, bg=color, bd=0)
-        box.grid(row=r, column=c, columnspan=colspan, padx=8, pady=8, sticky="nsew")
+        box.grid(row=r, column=c, columnspan=colspan, padx=7, pady=6, sticky="nsew")
         b = tk.Button(box, text=title, font=("Microsoft YaHei UI", 14, "bold"),
                       bg=color, fg="#ffffff", activebackground=color, activeforeground="#ffffff",
-                      relief="flat", bd=0, padx=20, pady=12, command=cmd, cursor="hand2")
+                      relief="flat", bd=0, padx=18, pady=9, command=cmd, cursor="hand2")
         b.pack(fill="x")
         tk.Label(box, text=desc.replace("<br>", ""), font=FONT, bg=color, fg="#eef3ff",
-                 justify="left", padx=20, pady=10).pack(fill="x")
+                 justify="left", padx=18, pady=7).pack(fill="x")
 
     def _open(self, path):
         try:
@@ -247,7 +298,13 @@ class App(tk.Tk):
                 fmt_time(b["mtime"]), b["files"], mswb.human_size(b["bytes"]), len(baks))
         else:
             line2 = "还没有存档 —— 先点“① 保存存档”。"
-        self.lbl_state.configure(text=line1 + "\n" + line2)
+        rb = mswb.list_rollbacks()
+        if rb:
+            line3 = "可回退：%d 个时间点，最近一次是 %s（点“⑥ 一键回退”）" % (
+                len(rb), rb[0]["when"][:16])
+        else:
+            line3 = "可回退：暂时没有（还原 / 导入 / 合并 之前会自动留底）"
+        self.lbl_state.configure(text=line1 + "\n" + line2 + "\n" + line3)
 
     def quick_backup(self):
         def job(log):
@@ -307,7 +364,7 @@ class App(tk.Tk):
             "是：两份都留下（融合，推荐）\n"
             "　　存档里的板子并进来，现在有的一个不动\n\n"
             "否：整库替换成存档里的\n"
-            "　　现在这台机器上的白板会被换掉（会先另存一份）\n\n"
+            "　　现在这台机器上的白板会被换掉（会先另存一份，可一键回退）\n\n"
             "取消：什么都不做")
 
     def _apply(self, path, label):
@@ -347,7 +404,10 @@ class App(tk.Tk):
                     lines.append("%s\n　%d 个文件，复核 %d 一致 / %d 不符"
                                  % (x["dest"], x["files"],
                                     x.get("checked", 0) - x.get("bad", 0), x.get("bad", 0)))
-            messagebox.showinfo(label + "完成", "\n\n".join(lines) + "\n\n现在打开微软白板看看。")
+            messagebox.showinfo(label + "完成", "\n\n".join(lines) +
+                                "\n\n现在打开微软白板看看。\n"
+                                "板子不对、少了、或者不想要这次的结果？"
+                                "点“⑥ 一键回退”，退回这次操作之前的样子。")
 
         self.run(job, "正在" + label, done)
 
@@ -453,6 +513,110 @@ class App(tk.Tk):
         if not p:
             return
         self._apply(p, "导入")
+
+    def _choose_rollback(self, groups):
+        top = tk.Toplevel(self)
+        top.title("退回到哪个时间点")
+        top.transient(self)
+        top.grab_set()
+        tk.Label(top, text="工具在每次改动白板之前都自动留了一份底。\n越靠上越新，选一个退回去。",
+                 font=FONT_B, justify="left").pack(anchor="w", padx=14, pady=(12, 4))
+        lb = tk.Listbox(top, height=min(10, max(3, len(groups))), width=76, font=FONT,
+                        activestyle="none")
+        for g in groups:
+            lb.insert("end", "%s%s    %d 个库  %d 个文件  %s" % (
+                g["when"][:16], "（手动）" if g.get("manual") else "",
+                len(g["items"]), g["files"], mswb.human_size(g["bytes"])))
+        lb.selection_set(0)
+        lb.pack(padx=14, pady=6, fill="both", expand=True)
+        picked = {"i": None}
+
+        def ok():
+            sel = lb.curselection()
+            picked["i"] = sel[0] if sel else 0
+            top.destroy()
+
+        bar = ttk.Frame(top)
+        bar.pack(fill="x", padx=14, pady=(0, 12))
+        ttk.Button(bar, text="取消", command=top.destroy).pack(side="right")
+        ttk.Button(bar, text="退回到这个时间点", style="Accent.TButton",
+                   command=ok).pack(side="right", padx=8)
+        lb.bind("<Double-Button-1>", lambda e: ok())
+        top.wait_window()
+        return picked["i"]
+
+    def quick_mark(self):
+        if whiteboard_running():
+            if not messagebox.askyesno(
+                    "白板还开着",
+                    "白板开着的时候库可能正在写，这会存出一个“半截”的点。\n"
+                    "建议先完全退出白板再点。\n\n还是现在就存吗？"):
+                return
+
+        def job(log):
+            return mswb.create_rollback_point(progress=log)
+
+        def done(res):
+            self.refresh_quick()
+            files = sum(r["files"] for r in res)
+            stamp = res[0]["stamp"]
+            when = "%s-%s-%s %s:%s" % (stamp[0:4], stamp[4:6], stamp[6:8],
+                                       stamp[9:11], stamp[11:13])
+            messagebox.showinfo(
+                "回档点已创建",
+                "存好了：%d 个库，共 %d 个文件，%s。\n\n"
+                "以后想回到现在这个状态：点 ⑥ 一键回退，选「%s（手动）」。\n\n"
+                "（这份点和现在用的库在同一个目录，随白板数据放在 LocalState 下）"
+                % (len(res), files, mswb.human_size(sum(r["bytes"] for r in res)), when))
+
+        self.run(job, "正在存回档点", done)
+
+    def quick_rollback(self):
+        groups = mswb.list_rollbacks()
+        if not groups:
+            messagebox.showinfo(
+                "还没有可回退的时间点",
+                "工具只会在“改动白板”之前自动留底（② 还原 / ④ 导入 / ⑤ 合并 都会留）。\n\n"
+                "这台机器上还没有这类记录。\n"
+                "如果你现在就想存一个能回来的点，先点“① 保存存档”。")
+            return
+        i = self._choose_rollback(groups)
+        if i is None:
+            return
+        g = groups[i]
+        if whiteboard_running():
+            if not messagebox.askyesno(
+                    "白板还开着",
+                    "回退前必须完全退出微软白板。\n\n要我帮你退出吗？\n（没保存的笔迹会丢）"):
+                return
+            if not close_whiteboard():
+                messagebox.showwarning("退不掉", "白板没退干净，请手动退出后再试。")
+                return
+        if not messagebox.askyesno(
+                "确认回退",
+                "把本机白板退回到 %s 的样子？\n\n"
+                "· 现在的数据会先另存一份，退错了还能再退回来\n"
+                "· 只动白板本地库，不动“文档\\MSWB-存档”里的存档" % g["when"][:16]):
+            return
+
+        def job(log):
+            return mswb.do_rollback(g, yes=True, progress=log)
+
+        def done(res):
+            self.refresh_quick()
+            lines = []
+            bad = 0
+            for x in res:
+                lines.append("%s\n　%d 个文件，复核 %d 一致 / %d 不符"
+                             % (x["dest"], x["files"],
+                                x["checked"] - x["bad"], x["bad"]))
+                bad += x["bad"]
+            messagebox.showinfo(
+                "回退完成" if not bad else "回退完成（有文件对不上）",
+                "\n\n".join(lines) +
+                "\n\n现在打开微软白板看看。\n不满意可以再点一次 ⑥ 退回更早的时间点。")
+
+        self.run(job, "正在回退", done)
 
     def _show_doctor(self):
         try:
@@ -997,7 +1161,14 @@ class App(tk.Tk):
 
 
 ABOUT = """MSWB 存档工具 v%s
-微软白板存档 · 备份 / 校验 / 迁移 / 甄别
+微软白板存档 · 备份 / 校验 / 迁移 / 导入导出
+
+零、免责声明（请先看这段）
+   本工具是第三方开源工具，与微软（Microsoft）无关，未获其授权或背书。
+   它直接读写白板应用的本地数据库；微软不保证第三方写入的数据一定被接受，
+   也不保证升级/降级后仍然兼容。工具会尽力保护数据（改前自动留底、⑥ 一键回退、
+   ⑦ 手动回档点），但“留底成功”不等于“一定能救回来”——请自己另外多存几份 ① 存档。
+   本工具按“原样”提供，不附带任何担保；数据丢失、白板损坏等后果由使用者自行承担。
 
 一、先说清楚这台机器上的三个事实（都实测过）
    1. 官方「Microsoft Whiteboard」（本机 20.11214 版）**没有任何文件式的导入/导出**：
@@ -1027,13 +1198,17 @@ ABOUT = """MSWB 存档工具 v%s
 
 四、诚实的边界
    · 不做“假装成功”：不能转的会直接说不能转，不生成打不开的文件糊弄人。
-   · 恢复会覆盖本地库，所以每次恢复前自动另存 .pre-restore-时间戳。
+   · 凡是会改动本地库的操作（② 还原 / ④ 导入 / ⑤ 合并后放回），动手之前先把整个库
+     另存一份 <库名>.pre-restore-<时间戳>，复制完核对文件数，对不上就中止、不碰数据。
+     不满意就点 ⑥ 一键回退，整库退回去；回退本身也会先留底，所以退错了还能再退回来。
+   · 想主动记住“现在这个样子”，点 ⑦ 存一个回档点（随时点、点多少个都行），
+     它会以 `<库名>.rollback-<时间>` 出现在 ⑥ 的列表里。
    · 白板列表过去由云端主导。个人版云同步停掉之后，本地库很可能就是唯一数据源；
      但这一条我没法在本机验证——官方应用现在停在“登录以使用”页面，进不去。
    · ⑤ 融合：把另一份存档里“这台机器没有的对象”追加进库的日志（LevelDB journal），
      对象并集完整、逐对象可核对。但**应用如何把对象组织成“白板列表”没有公开 schema**，
      所以“两边板子是否都出现在列表里”必须在目标机上打开应用亲眼确认；
-     不成就用备份回退（每次融合前都自动留 .pre-restore-时间戳，两侧原存档也从不改动）。
+     不成就点 ⑥ 一键回退（每次融合前都自动留 .pre-restore-时间戳，两侧原存档也从不改动）。
    · SVG 进官方应用：官方没有 SVG 通道，能走的是「插入 → 图片」；
      本工具第③页旁边的 `mswb svg` 命令可把 SVG 渲成高分辨率 PNG 供插入。
      想要“可编辑墨迹”，只能靠应用内的图像转墨迹（存在 ConvertImageToInk 命令），
@@ -1044,7 +1219,8 @@ ABOUT = """MSWB 存档工具 v%s
 
 六、命令行
    图形界面能做的事，命令行都能做，方便写脚本：
-     mswb scan / backup / verify / restore / pack / unpack / dump / check / info / export / build / svg / selftest
+     mswb scan / backup / verify / restore / merge / rollback / pack / unpack / dump / check / info / export / build / svg / selftest / doctor
+   （rollback --list 看有哪些时间点；rollback --yes 退回最近一次操作之前）
 """ % mswb.VERSION
 
 
