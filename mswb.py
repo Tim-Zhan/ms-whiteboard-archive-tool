@@ -33,7 +33,7 @@ mswb.py — Microsoft Whiteboard 白板存档工具（核心库 + 命令行）
   mswb selftest                          自检
 
 设计原则：**只读**。除 restore / build / svg 的显式输出外，不改动任何原始数据。
-.zclboard 属于另一款白板（银河白板），本工具一律不处理、不备份。
+.zclboard 属于另一款白板（同作者开发，补上了 SVG 可编辑回环），本工具一律不处理、不备份。
 """
 
 import argparse
@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -166,7 +166,7 @@ PACKAGE_PATTERNS = (
 )
 
 BOARD_EXTS = (".whiteboard",)
-# 另一款白板（银河白板）的存档扩展名：明确不管，只统计跳过数量
+# 另一款白板（同作者开发，补了 SVG 可编辑回环）的存档扩展名：明确不管，只统计跳过数量
 FOREIGN_EXTS = (".zclboard",)
 FOREIGN_SKIPPED = {"count": 0, "samples": []}
 
