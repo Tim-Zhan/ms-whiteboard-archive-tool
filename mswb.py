@@ -291,7 +291,8 @@ def doctor(progress=None):
     stores = find_stores()
     if not stores:
         res["warnings"].append(
-            "没找到本地库目录：这个版本可能换了存储位置或存储方式，先别备份/覆盖，把这段发我")
+            "没找到本地库目录：这个版本可能换了存储位置或存储方式，先别备份/覆盖，"
+            "请把这段信息贴到项目 issue")
     for s in stores:
         log("检查 %s / %s …" % (s["package"], s["name"]))
         item = {"package": s["package"], "name": s["name"], "path": s["path"],
@@ -903,7 +904,7 @@ def append_objects(dbdir, additions, log=None):
 
     after = manifest_state(dbdir)
     if not after or after["log_number"] != new_no:
-        raise RuntimeError("MANIFEST 更新后回读不一致，请把这段发我")
+        raise RuntimeError("MANIFEST 更新后回读不一致，请把这段信息贴到项目 issue")
     log("新建日志 %s，序号从 %d 起，MANIFEST 已更新" % (logname, start))
     return len(items), start, logname
 
