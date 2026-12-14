@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -2294,6 +2294,8 @@ def do_merge_archives(arc_a, arc_b, out_root=None, progress=None, prefer="base")
             log("并入白板文件 %d 个" % nb)
 
         index = rebuild_archive_index(out, log)
+        log("注意：对象都在这一个库里了，但白板应用里不会因此多出一块板"
+            "（板列表不在本地库，本地只存对象子树）")
         return {"out": out, "stores": reports, "boards_added": nb,
                 "files": index["files"], "bytes": index["bytes"]}
     finally:
@@ -2567,6 +2569,9 @@ def cmd_merge(args):
             print("  · %s：%d + %d → %d（冲突 %d，补资产 %d）"
                   % (r["store"], r["base_before"], r["extra"], r["after"],
                      r["conflicts"], r["assets"]))
+    print("\n注意：合并只保证对象都在这一个库里，不会让白板应用多出一块板。")
+    print("      应用的白板列表不在本地库里（本地只存对象子树，父节点在远端），")
+    print("      所以第二块板不会显示出来。要“换机后看到原来的板”，用整库还原。")
     return 0
 
 
