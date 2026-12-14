@@ -75,7 +75,7 @@ class App(tk.Tk):
         self.after(260, self._ask_disclaimer)
 
     def _ask_disclaimer(self):
-        """第一次打开时把免责声明摆出来；同意过就不再打扰。"""
+        """首次启动时展示免责声明；确认后不再提示。"""
         p = _ack_path()
         if os.path.isfile(p):
             return
@@ -172,7 +172,7 @@ class App(tk.Tk):
 
     def run(self, fn, label="处理中", done=None):
         if self.busy:
-            messagebox.showinfo("请稍候", "当前还有任务在跑，等它结束再来。")
+            messagebox.showinfo("请稍候", "当前仍有任务在执行，请等待完成。")
             return
         self.busy = True
         self.status.configure(text=label)
@@ -208,7 +208,7 @@ class App(tk.Tk):
                     self.prog.stop()
                     self.status.configure(text="出错")
                     self.w("✗ " + item[1])
-                    messagebox.showerror("出错了", item[1])
+                    messagebox.showerror("操作失败", item[1])
         except queue.Empty:
             pass
         self.after(80, self._poll)
@@ -280,7 +280,7 @@ class App(tk.Tk):
         try:
             os.startfile(path)
         except Exception as e:  # noqa: BLE001
-            messagebox.showinfo("打不开", "%s\n%s" % (path, e))
+            messagebox.showinfo("无法打开", "%s\n%s" % (path, e))
 
     def refresh_quick(self):
         stores = mswb.find_stores()
@@ -563,7 +563,7 @@ class App(tk.Tk):
             lines.append("%s / %s" % (s["package"].split("_")[0], s["name"]))
             lines.append("　文件 %d（ldb %d），%s" % (s["files"], s["ldb"],
                                                 mswb.human_size(s["bytes"])))
-            lines.append("　键 %s 个，比较器 %s" % (s["keys"], s["comparator"] or "没读到"))
+            lines.append("　键 %s 个，比较器 %s" % (s["keys"], s["comparator"] or "未读取到"))
             if s["log"]:
                 lines.append("　日志 %s：%d 条，%s" % (
                     s["log"], s["log_records"],
@@ -576,7 +576,7 @@ class App(tk.Tk):
         else:
             body = "全部检查项正常。"
         messagebox.showinfo(
-            "版本兼容性自检",
+            "兼容性检查",
             "应用版本：%s\n已验证版本：%s\n\n%s\n\n%s"
             % (vers, r["tested"], "\n".join(lines) or "（未检测到白板数据）", body))
 
@@ -661,7 +661,7 @@ class App(tk.Tk):
 
     def pick_archive(self):
         p = filedialog.askopenfilename(title="选择备份",
-                                       filetypes=[("备份包", "*.zip"), ("目录里的 manifest", "manifest.json"),
+                                       filetypes=[("备份包", "*.zip"), ("目录内 manifest", "manifest.json"),
                                                   ("全部文件", "*.*")])
         if p:
             if os.path.basename(p).lower() == "manifest.json":
@@ -692,7 +692,7 @@ class App(tk.Tk):
     def do_verify(self):
         arc = self.var_arc.get().strip()
         if not arc:
-            messagebox.showinfo("提示", "先选一个备份目录或 zip。")
+            messagebox.showinfo("提示", "请先选择存档目录或 zip 文件。")
             return
 
         def job(log):
@@ -713,13 +713,13 @@ class App(tk.Tk):
     def do_restore(self):
         arc = self.var_arc.get().strip()
         if not arc:
-            messagebox.showinfo("提示", "先选一个备份目录或 zip。")
+            messagebox.showinfo("提示", "请先选择存档目录或 zip 文件。")
             return
         if not messagebox.askyesno(
                 "确认恢复",
                 "恢复会用备份里的数据覆盖本机白板应用的本地库。\n\n"
-                "· 请先完全退出 Microsoft Whiteboard（任务栏也要退干净）\n"
-                "· 工具会先把现有数据另存一份 .pre-restore-时间戳\n\n继续吗？"):
+                "· 请先完全退出 Microsoft Whiteboard（含任务栏托盘）\n"
+                "· 现有数据将先另存为 .pre-restore-时间戳\n\n是否继续？"):
             return
 
         def job(log):
@@ -728,7 +728,7 @@ class App(tk.Tk):
         def done(r):
             for x in r:
                 self.w("✓ %s → %s（%d 个文件）" % (x["store"], x["dest"], x["files"]))
-            messagebox.showinfo("恢复完成", "已恢复。若白板应用还显示旧内容，彻底退出后重开。")
+            messagebox.showinfo("恢复完成", "已恢复。若应用仍显示旧内容，请完全退出后重新启动。")
 
         self.run(job, "正在恢复", done)
 
@@ -736,8 +736,8 @@ class App(tk.Tk):
     def _build_store(self):
         f = self.tab_store
         ttk.Label(f, text="解析白板应用的本地库（只读）", font=FONT_B).pack(anchor="w")
-        ttk.Label(f, text="本地库是 LevelDB：键值记录 + 一堆以 X 开头的图片文件。"
-                         "工具自己实现了解析器，不依赖微软的 DLL，也不会改动原库。",
+        ttk.Label(f, text="本地库为 LevelDB：键值记录及一批以 X 开头的图片文件。"
+                         "解析器为自行实现，不依赖 Microsoft DLL，且不修改原库。",
                   style="Hint.TLabel").pack(anchor="w", pady=(2, 8))
 
         row = ttk.Frame(f)
@@ -782,7 +782,7 @@ class App(tk.Tk):
     def store_stats(self):
         p = self._store_path()
         if not os.path.isdir(p):
-            messagebox.showinfo("提示", "请先选择一个存在的库目录。")
+            messagebox.showinfo("提示", "请选择有效的库目录。")
             return
 
         def job(log):
@@ -807,7 +807,7 @@ class App(tk.Tk):
     def store_dump(self):
         p = self._store_path()
         if not os.path.isdir(p):
-            messagebox.showinfo("提示", "请先选择一个存在的库目录。")
+            messagebox.showinfo("提示", "请选择有效的库目录。")
             return
 
         def job(log):
@@ -826,7 +826,7 @@ class App(tk.Tk):
         if self.export_dir and os.path.isdir(self.export_dir):
             os.startfile(self.export_dir)
         else:
-            messagebox.showinfo("提示", "还没有导出过，或目录已不存在。")
+            messagebox.showinfo("提示", "尚未导出，或目录不存在。")
 
     # ---------------- ③ 白板文件 ----------------
     def _build_file(self):
@@ -869,7 +869,7 @@ class App(tk.Tk):
     def _file(self):
         p = self.var_file.get().strip().strip('"')
         if not os.path.isfile(p):
-            messagebox.showinfo("提示", "请先选一个存在的白板文件。")
+            messagebox.showinfo("提示", "请选择有效的白板文件。")
             return None
         return p
 
@@ -925,7 +925,7 @@ class App(tk.Tk):
             self.w("✓ 导出 %d 个文件到 %s" % (len(paths), out))
             for x in paths:
                 self.w("  " + x)
-            if messagebox.askyesno("导出完成", "已导出 %d 个文件到：\n%s\n\n现在打开文件夹吗？"
+            if messagebox.askyesno("导出完成", "已导出 %d 个文件至：\n%s\n\n是否打开该目录？"
                                     % (len(paths), out)):
                 os.startfile(out)
 
@@ -976,16 +976,16 @@ class App(tk.Tk):
         def done(r):
             out, same = r
             messagebox.showinfo("重建完成", "%s\n\n往返一致性：%s"
-                                % (out, "通过（内容零丢失）" if same else "不一致，请反馈"))
+                                % (out, "通过（内容零丢失）" if same else "不一致，请提交反馈"))
 
         self.run(job, "正在重建", done)
 
     # ---------------- ④ 迁移包 ----------------
     def _build_conv(self):
         f = self.tab_conv
-        ttk.Label(f, text="迁移包：把一台机器的白板状态搬到另一台", font=FONT_B).pack(anchor="w")
-        ttk.Label(f, text="官方应用没有“导出/导入”按钮，所以这里把整库快照打成一个 .mswbpack："
-                         "换机、重装、换硬盘时，先展开校验，再写回本机。",
+        ttk.Label(f, text="迁移包：将一台设备的白板状态迁移至另一台", font=FONT_B).pack(anchor="w")
+        ttk.Label(f, text="应用未提供导出/导入入口，此处将整库快照打包为 .mswbpack："
+                         "换机、重装或更换硬盘时，先展开校验，再写回本机。",
                   style="Hint.TLabel").pack(anchor="w", pady=(2, 10))
 
         box = ttk.LabelFrame(f, text="① 打包（在这台机器上）", padding=10)
@@ -995,13 +995,13 @@ class App(tk.Tk):
         ttk.Label(r1, text="备份目录/zip：", width=12).pack(side="left")
         self.var_pack_src = tk.StringVar()
         ttk.Entry(r1, textvariable=self.var_pack_src).pack(side="left", fill="x", expand=True)
-        ttk.Button(r1, text="用上面选的备份", command=self.use_arc).pack(side="left", padx=6)
+        ttk.Button(r1, text="使用上方所选备份", command=self.use_arc).pack(side="left", padx=6)
         ttk.Button(r1, text="浏览…", command=self.pick_archive_for_pack).pack(side="left")
         r2 = ttk.Frame(box)
         r2.pack(fill="x", pady=(8, 0))
         ttk.Button(r2, text="打包成 .mswbpack…", style="Accent.TButton",
                    command=self.do_pack).pack(side="left")
-        ttk.Label(r2, text="包里有逐文件 SHA-256，换机后可自证完整",
+        ttk.Label(r2, text="包内含逐文件 SHA-256，可用于跨设备完整性验证",
                   style="Hint.TLabel").pack(side="left", padx=10)
 
         box2 = ttk.LabelFrame(f, text="② 展开（在那台机器上）", padding=10)
@@ -1016,7 +1016,7 @@ class App(tk.Tk):
         r4.pack(fill="x", pady=(8, 0))
         ttk.Button(r4, text="展开并校验…", style="Accent.TButton",
                    command=self.do_unpack).pack(side="left")
-        ttk.Label(r4, text="展开后会逐个文件比对 SHA-256，全通过再让你恢复",
+        ttk.Label(r4, text="展开后逐个文件比对 SHA-256，全部通过后方可还原",
                   style="Hint.TLabel").pack(side="left", padx=10)
 
         tip = ("跨设备迁移步骤：\n"
@@ -1052,7 +1052,7 @@ class App(tk.Tk):
     def do_pack(self):
         arc = self.var_pack_src.get().strip().strip('"')
         if not arc:
-            messagebox.showinfo("提示", "先选一个备份目录或 zip。")
+            messagebox.showinfo("提示", "请先选择存档目录或 zip 文件。")
             return
         out = filedialog.asksaveasfilename(title="保存迁移包", defaultextension=".mswbpack",
                                            filetypes=[("迁移包", "*.mswbpack")])
@@ -1071,7 +1071,7 @@ class App(tk.Tk):
     def do_unpack(self):
         pack = self.var_unpack_src.get().strip().strip('"')
         if not pack:
-            messagebox.showinfo("提示", "先选一个 .mswbpack。")
+            messagebox.showinfo("提示", "请先选择 .mswbpack 文件。")
             return
 
         def job(log):
