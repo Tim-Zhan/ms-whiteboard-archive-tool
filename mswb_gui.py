@@ -321,7 +321,7 @@ class App(tk.Tk):
             msg = ("已经存好了：\n\n%s\n\n%d 个文件，%s\n校验：完好 %d，不符 %d，缺失 %d\n\n%s"
                    % (arc, idx["files"], mswb.human_size(idx["bytes"]),
                       v["ok"], v["bad"], v["missing"],
-                      "这份存档可以用。" if ok else "这份存档有问题，先别依赖它，把这段发我。"))
+                      "这份存档可以用。" if ok else "这份存档有问题，先别依赖它，请把这段贴到项目 issue。"))
             if messagebox.askyesno("保存完成", msg + "\n\n现在打开文件夹看看吗？"):
                 self._open(arc)
 
@@ -371,7 +371,7 @@ class App(tk.Tk):
         if whiteboard_running():
             if not messagebox.askyesno(
                     "白板还开着",
-                    "放回去之前必须完全退出微软白板。\n\n要我帮你退出吗？\n（没保存的笔迹会丢）"):
+                    "放回去之前必须完全退出微软白板。\n\n现在帮你退出吗？\n（没保存的笔迹会丢）"):
                 return
             if not close_whiteboard():
                 messagebox.showwarning("退不掉", "白板没退干净，请手动退出后再试。")
@@ -463,7 +463,7 @@ class App(tk.Tk):
                    % (st["out"], st["files"], mswb.human_size(st["bytes"]),
                       v["ok"], v["bad"], v["missing"],
                       ("这份新存档可以用。\n以后想用它：点 ② 还原，或 ④ 导入 → 选“否”再选这个文件夹。"
-                       if ok else "这份新存档有问题，先别用，把这段发我。")))
+                       if ok else "这份新存档有问题，先别用，请把这段贴到项目 issue。")))
             if messagebox.askyesno("融合完成", msg + "\n\n现在就用它放到本机白板吗？"):
                 self._apply(st["out"], "放置")
 
@@ -587,7 +587,7 @@ class App(tk.Tk):
         if whiteboard_running():
             if not messagebox.askyesno(
                     "白板还开着",
-                    "回退前必须完全退出微软白板。\n\n要我帮你退出吗？\n（没保存的笔迹会丢）"):
+                    "回退前必须完全退出微软白板。\n\n现在帮你退出吗？\n（没保存的笔迹会丢）"):
                 return
             if not close_whiteboard():
                 messagebox.showwarning("退不掉", "白板没退干净，请手动退出后再试。")
@@ -1170,8 +1170,8 @@ ABOUT = """MSWB 存档工具 v%s
    ⑦ 手动回档点），但“留底成功”不等于“一定能救回来”——请自己另外多存几份 ① 存档。
    本工具按“原样”提供，不附带任何担保；数据丢失、白板损坏等后果由使用者自行承担。
 
-一、先说清楚这台机器上的三个事实（都实测过）
-   1. 官方「Microsoft Whiteboard」（本机 20.11214 版）**没有任何文件式的导入/导出**：
+一、三个前提（都经过实测）
+   1. 官方「Microsoft Whiteboard」（20.11214 版）**没有任何文件式的导入/导出**：
       AppxManifest 里没有 .whiteboard 的文件关联，程序里也搜不到 .whiteboard 的读写路径。
       它的白板只存在两处：应用本地库（LevelDB 原生对象库 + 图片资产）和微软云端。
    2. 所以“把官方白板导出、再导回官方白板”在现实中只有一个可靠形态：
@@ -1196,7 +1196,7 @@ ABOUT = """MSWB 存档工具 v%s
    但**画布对象的几何**（KernelMain/Sqink 等内核子结构）没有公开 schema，
    所以本工具不会假装能把任意 .whiteboard 渲染成图。
 
-四、诚实的边界
+四、能力边界
    · 不做“假装成功”：不能转的会直接说不能转，不生成打不开的文件糊弄人。
    · 凡是会改动本地库的操作（② 还原 / ④ 导入 / ⑤ 合并后放回），动手之前先把整个库
      另存一份 <库名>.pre-restore-<时间戳>，复制完核对文件数，对不上就中止、不碰数据。
@@ -1204,7 +1204,7 @@ ABOUT = """MSWB 存档工具 v%s
    · 想主动记住“现在这个样子”，点 ⑦ 存一个回档点（随时点、点多少个都行），
      它会以 `<库名>.rollback-<时间>` 出现在 ⑥ 的列表里。
    · 白板列表过去由云端主导。个人版云同步停掉之后，本地库很可能就是唯一数据源；
-     但这一条我没法在本机验证——官方应用现在停在“登录以使用”页面，进不去。
+     但这一层尚未验证：官方应用停在“登录以使用”页面，无法进入应用内确认。
    · ⑤ 融合：把另一份存档里“这台机器没有的对象”追加进库的日志（LevelDB journal），
      对象并集完整、逐对象可核对。但**应用如何把对象组织成“白板列表”没有公开 schema**，
      所以“两边板子是否都出现在列表里”必须在目标机上打开应用亲眼确认；
