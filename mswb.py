@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.3.4"
+VERSION = "2.3.5"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -184,8 +184,10 @@ TESTED_VERSION = TESTED_VERSIONS[-1]
 def find_stores(fallback=True):
     """返回本机微软白板应用的本地数据目录。
 
-    正常情况是 LocalState 下的 SURFACE-* 子目录；若某个版本改了目录命名，
-    fallback=True 时接受“看着像 LevelDB 库”的目录，并打上 nonstandard 标记。
+    正常情况是 LocalState 下的 SURFACE-* 子目录；仅当某个 LocalState 里没有任何
+    SURFACE-* 目录时，fallback=True 才接受“看着像 LevelDB 库”的目录（打上
+    nonstandard 标记）。同一目录里同时存在标准库与其它 LevelDB 副本时只看标准库，
+    避免把实验性副本误当成本地库。
     """
     out = []
     root = packages_root()
@@ -197,15 +199,18 @@ def find_stores(fallback=True):
         base = os.path.join(root, pkg, "LocalState")
         if not os.path.isdir(base):
             continue
-        for name in sorted(os.listdir(base)):
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        names = [n for n in names
+                 if os.path.isdir(os.path.join(base, n))
+                 and not any(tag in n.lower() for tag in BACKUP_TAGS)]
+        has_std = any(re.match(r"^SURFACE-[\d.]+$", n, re.I) for n in names)
+        for name in names:
             d = os.path.join(base, name)
-            if not os.path.isdir(d):
-                continue
-            low = name.lower()
-            if any(tag in low for tag in BACKUP_TAGS):
-                continue
             std = bool(re.match(r"^SURFACE-[\d.]+$", name, re.I))
-            if not std and not (fallback and _looks_like_store(d)):
+            if not std and not (fallback and not has_std and _looks_like_store(d)):
                 continue
             files = [f for f in os.listdir(d) if os.path.isfile(os.path.join(d, f))]
             ldb = [f for f in files if f.lower().endswith(".ldb")]
@@ -367,6 +372,10 @@ def find_board_files(roots=None, max_depth=4, limit=2000):
                            and not d.lower().startswith("mswb-backup-")
                            and ".pre-restore-" not in d.lower()
                            and not d.lower().endswith(".mswbpack")]
+            if (os.path.isfile(os.path.join(dirpath, MANIFEST_NAME))
+                    and os.path.isfile(os.path.join(dirpath, INDEX_NAME))):
+                dirnames[:] = []          # 存档目录或已展开的迁移包，不作为白板来源
+                continue
             for fn in filenames:
                 low = fn.lower()
                 if low.endswith(FOREIGN_EXTS):
@@ -542,7 +551,7 @@ def iter_journal(path):
 def read_leveldb(dbdir, with_seq=False):
     """读取整个库，返回 {user_key: value}（按 seq 取最新，跳过删除标记）。"""
     best = {}
-    files = sorted(f for f in os.listdir(dbdir) if f.lower().endswith(".ldb"))
+    files = sorted(f for f in os.listdir(dbdir) if f.lower().endswith((".ldb", ".sst")))
     for name in files:
         p = os.path.join(dbdir, name)
         try:
@@ -1487,14 +1496,22 @@ def _collect_store_files(store_dir):
 
 def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
               progress=None, include_documents=True):
-    """创建一份完整备份，返回 (归档目录, 压缩包路径或 None, index 字典)。"""
+    """创建一份完整备份，返回 (归档目录, 压缩包路径或 None, index 字典)。
+
+    任一文件复制失败、没有本地库、存档名冲突等情况都会清理本次已写入的内容并报错，
+    不保留不完整的存档。
+    """
     out_root = out_root or default_out_dir()
     ensure_dir(out_root)
-    name = "%s-%s" % (ARCHIVE_TAG, now_stamp())
-    arc = os.path.join(out_root, name)
+    log = progress or (lambda msg: None)
+    stamp = now_stamp()
+    arc = os.path.join(out_root, "%s-%s" % (ARCHIVE_TAG, stamp))
+    dup = 2
+    while os.path.exists(arc) or os.path.exists(arc + ".zip"):
+        arc = os.path.join(out_root, "%s-%s-%d" % (ARCHIVE_TAG, stamp, dup))
+        dup += 1
     ensure_dir(arc)
 
-    log = progress or (lambda msg: None)
     manifest = []
     index = {
         "tool": TOOL, "version": VERSION, "kind": "mswb-backup",
@@ -1504,80 +1521,92 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
         "app_versions": app_versions(),
         "stores": [], "boards": [], "files": 0, "bytes": 0,
     }
+    zpath = None
+    try:
+        # 1) 应用本地库
+        stores = stores if stores is not None else find_stores()
+        if not stores:
+            raise RuntimeError("未检测到 Microsoft Whiteboard 本地库：请确认应用已安装并至少启动过一次")
+        for s in stores:
+            if not os.path.isdir(s.get("path", "")):
+                raise RuntimeError("本地库目录不存在：%s。请重新扫描后重试。" % s.get("path"))
+            rel_base = "store/%s/%s" % (s["package"], s["name"])
+            log("复制本地库 %s …" % rel_base)
+            ok = 0
+            for src, size, mtime in _collect_store_files(s["path"]):
+                rel = rel_base + "/" + rel_posix(src, s["path"])
+                dst = os.path.join(arc, rel)
+                good, note = copy_any(src, dst)
+                if not good:
+                    raise RuntimeError("本地库文件复制失败：%s（%s）。已中止，未保留存档，本机数据未被修改"
+                                       % (src, note))
+                ok += 1
+                manifest.append({
+                    "rel": rel, "source": src, "size": size,
+                    "mtime": mtime, "sha256": sha256_file(dst), "kind": "store",
+                    "note": note,
+                })
+            if ok == 0:
+                raise RuntimeError("本地库目录中没有可备份的文件：%s" % s["path"])
+            index["stores"].append({"package": s["package"], "name": s["name"],
+                                    "source": s["path"], "files": ok})
 
-    # 1) 应用本地库
-    stores = stores if stores is not None else find_stores()
-    for s in stores:
-        rel_base = "store/%s/%s" % (s["package"], s["name"])
-        log("复制本地库 %s …" % rel_base)
-        ok = 0
-        for src, size, mtime in _collect_store_files(s["path"]):
-            rel = rel_base + "/" + rel_posix(src, s["path"])
+        # 2) 白板文件
+        board_files = board_files if board_files is not None else find_board_files()
+        for i, bf in enumerate(board_files):
+            src = bf["path"]
+            base = os.path.basename(src)
+            rel = "boards/%s" % base
+            n = 1
+            while os.path.exists(os.path.join(arc, rel)):
+                stem, ext = os.path.splitext(base)
+                rel = "boards/%s (%d)%s" % (stem, n, ext)
+                n += 1
             dst = os.path.join(arc, rel)
             good, note = copy_any(src, dst)
             if not good:
-                log("! 跳过 %s（%s）" % (os.path.basename(src), note))
-                continue
-            ok += 1
+                raise RuntimeError("白板文件复制失败：%s（%s）。已中止，未保留存档" % (src, note))
+            digest = sha256_file(dst)
             manifest.append({
-                "rel": rel, "source": src, "size": size,
-                "mtime": mtime, "sha256": sha256_file(dst), "kind": "store",
-                "note": note,
+                "rel": rel, "source": src, "size": bf.get("size", os.path.getsize(dst)),
+                "mtime": bf.get("mtime", int(os.path.getmtime(dst))),
+                "sha256": digest, "kind": "board", "note": note,
             })
-        index["stores"].append({"package": s["package"], "name": s["name"],
-                                "source": s["path"], "files": ok})
+            index["boards"].append({
+                "file": base, "rel": rel, "source": src,
+                "size": os.path.getsize(dst), "sha256": digest,
+                "kind": "ms",
+            })
+            log("收集白板文件 %s" % base)
 
-    # 2) 白板文件
-    board_files = board_files if board_files is not None else find_board_files()
-    for i, bf in enumerate(board_files):
-        src = bf["path"]
-        base = os.path.basename(src)
-        rel = "boards/%s" % base
-        n = 1
-        while os.path.exists(os.path.join(arc, rel)):
-            stem, ext = os.path.splitext(base)
-            rel = "boards/%s (%d)%s" % (stem, n, ext)
-            n += 1
-        dst = os.path.join(arc, rel)
-        good, note = copy_any(src, dst)
-        if not good:
-            log("! 白板文件复制失败：%s（%s）" % (src, note))
-            continue
-        digest = sha256_file(dst)
-        manifest.append({
-            "rel": rel, "source": src, "size": bf.get("size", os.path.getsize(dst)),
-            "mtime": bf.get("mtime", int(os.path.getmtime(dst))),
-            "sha256": digest, "kind": "board", "note": note,
-        })
-        index["boards"].append({
-            "file": base, "rel": rel, "source": src,
-            "size": os.path.getsize(dst), "sha256": digest,
-            "kind": "ms",
-        })
-        log("收集白板文件 %s" % base)
+        # 3) 写清单
+        index["files"] = len(manifest)
+        index["bytes"] = sum(m["size"] for m in manifest)
+        with open(os.path.join(arc, MANIFEST_NAME), "w", encoding="utf-8") as f:
+            json.dump({"tool": TOOL, "version": VERSION, "created": index["created"],
+                       "entries": manifest}, f, ensure_ascii=False, indent=1)
+        with open(os.path.join(arc, INDEX_NAME), "w", encoding="utf-8") as f:
+            json.dump(index, f, ensure_ascii=False, indent=2)
+        with open(os.path.join(arc, "README.txt"), "w", encoding="utf-8") as f:
+            f.write(backup_readme(index))
 
-    # 3) 写清单
-    index["files"] = len(manifest)
-    index["bytes"] = sum(m["size"] for m in manifest)
-    with open(os.path.join(arc, MANIFEST_NAME), "w", encoding="utf-8") as f:
-        json.dump({"tool": TOOL, "version": VERSION, "created": index["created"],
-                   "entries": manifest}, f, ensure_ascii=False, indent=1)
-    with open(os.path.join(arc, INDEX_NAME), "w", encoding="utf-8") as f:
-        json.dump(index, f, ensure_ascii=False, indent=2)
-    with open(os.path.join(arc, "README.txt"), "w", encoding="utf-8") as f:
-        f.write(backup_readme(index))
-
-    zpath = None
-    if make_zip:
-        log("打包 zip …")
-        zpath = arc + ".zip"
-        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            for dirpath, _d, filenames in os.walk(arc):
-                for fn in filenames:
-                    p = os.path.join(dirpath, fn)
-                    z.write(p, rel_posix(p, os.path.dirname(arc)))
-        log("已生成 %s（%s）" % (zpath, human_size(os.path.getsize(zpath))))
-
+        if make_zip:
+            log("打包 zip …")
+            zpath = arc + ".zip"
+            with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                for dirpath, _d, filenames in os.walk(arc):
+                    for fn in filenames:
+                        p = os.path.join(dirpath, fn)
+                        z.write(p, rel_posix(p, os.path.dirname(arc)))
+            log("已生成 %s（%s）" % (zpath, human_size(os.path.getsize(zpath))))
+    except BaseException:
+        if zpath and os.path.isfile(zpath):
+            try:
+                os.remove(zpath)
+            except OSError:
+                pass
+        shutil.rmtree(arc, ignore_errors=True)
+        raise
     return arc, zpath, index
 
 
@@ -1616,8 +1645,12 @@ def load_archive(arc):
     """打开备份：目录或 zip。返回 (内容根目录, 临时目录或 None)。"""
     if os.path.isfile(arc) and arc.lower().endswith((".zip", ".mswbpack")):
         tmp = tempfile.mkdtemp(prefix="mswb_arc_")
-        with zipfile.ZipFile(arc) as z:
-            z.extractall(tmp)
+        try:
+            with zipfile.ZipFile(arc) as z:
+                z.extractall(tmp)
+        except Exception as e:  # noqa: BLE001
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise ValueError("无法读取压缩包 %s（%s）" % (os.path.basename(arc), e)) from None
         for dirpath, _dirnames, filenames in os.walk(tmp):
             if MANIFEST_NAME in filenames:
                 return dirpath, tmp
@@ -1706,7 +1739,7 @@ def _looks_like_store(p):
         low = n.lower()
         # 刚建的空库可能只有 CURRENT/MANIFEST/LOG/LOCK，还没有 .ldb
         if (low.endswith((".ldb", ".log", ".sst"))
-                or n.upper() in ("LOCK", "CURRENT")
+                or n.upper() == "CURRENT"
                 or low.startswith("manifest")):
             return True
     return False
@@ -1753,6 +1786,9 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
         if log:
             log("应用尚未创建库目录，按存档中的名称创建：%s" % archived)
         return archived
+    std = [c for c in cands if re.match(r"^SURFACE-[\d.]+$", c[2], re.I)]
+    if std:
+        cands = std
     cands.sort(key=lambda t: (-t[0], -t[1], t[2]))
     best = cands[0][2]
     if best != archived and log:
@@ -1951,7 +1987,7 @@ def pick_rollback(stamp=None, target=None):
 
 def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
                 stamp=None):
-    """把白板恢复至某次写入前的自动备份。
+    """把白板恢复至某次写入前的自动备份（或手动还原点）。
 
     恢复本身也会先备份，所以可以再恢复至更早的时间点。
     """
@@ -1960,13 +1996,32 @@ def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
         group = pick_rollback(group or stamp, target)
     if not yes:
         raise RuntimeError("恢复将覆盖当前本地库，需 --yes 确认")
-    # 预检：源目录存在、目标库未被占用。任何一项不通过都在修改数据之前中止
+
+    # 本机某个包的 LocalState 已有正在使用的库名时，另一个包缺库目录则沿用同一名称
+    machine_name = None
+    for it in group["items"]:
+        base_dir = _pack_base(it["package"], target)
+        if os.path.isdir(base_dir):
+            probe = resolve_store_name(base_dir, it["name"], None, None)
+            if probe != it["name"]:
+                machine_name = probe
+                break
+
+    # 预检：源目录存在且有数据、全部目标库未被占用。任何一项不通过都在修改数据之前中止
     plan = []
     for it in group["items"]:
         if not os.path.isdir(it["path"]):
-            raise RuntimeError("备份目录不存在：%s" % it["path"])
+            raise RuntimeError("备份目录不存在：%s，已中止；本机数据未被修改" % it["path"])
+        has_file = False
+        for _dp, _dn, fns in os.walk(it["path"]):
+            if any(fn.upper() != "LOCK" for fn in fns):
+                has_file = True
+                break
+        if not has_file:
+            raise RuntimeError("备份目录为空或不完整：%s，已中止；本机数据未被修改" % it["path"])
         base_dir = _pack_base(it["package"], target)
-        dest = os.path.join(base_dir, resolve_store_name(base_dir, it["name"], log))
+        dest = os.path.join(base_dir, resolve_store_name(base_dir, it["name"], log, None,
+                                                         preferred=machine_name))
         lock = os.path.join(dest, "LOCK")
         if os.path.isfile(lock) and not force:
             try:
@@ -2008,6 +2063,8 @@ def create_rollback_point(target=None, progress=None):
     """手动创建还原点：把应用正在用的库整份复制成 <库名>.rollback-<时间戳>。
 
     与自动备份放在一起，在「⑤ 恢复历史版本」中可见、可选。
+    选择库目录时以库内最新文件的修改时间为准（目录本身的修改时间不随文件写入变化），
+    且与还原时一致：有标准 SURFACE-* 库时只看标准库。
     """
     log = progress or (lambda m: None)
     base = target or packages_root()
@@ -2028,13 +2085,17 @@ def create_rollback_point(target=None, progress=None):
             if any(t in n.lower() for t in BACKUP_TAGS):
                 continue
             try:
-                cands.append((os.path.getmtime(p), n, p))
+                cnt = sum(1 for f in os.listdir(p) if f.lower().endswith(".ldb"))
+                cands.append((_store_mtime(p), cnt, n, p))
             except OSError:
                 pass
         if not cands:
             continue
+        std = [c for c in cands if re.match(r"^SURFACE-[\d.]+$", c[2], re.I)]
+        if std:
+            cands = std
         cands.sort()
-        src = cands[-1][2]
+        src = cands[-1][3]
         need = _tree_size(src)
         _check_space(need, os.path.dirname(src))
         stamp = now_stamp()
@@ -2087,6 +2148,9 @@ def _restore_from(root, target, yes, force, log, as_name=None):
             return os.path.join(target, pkg, "LocalState")
         return os.path.join(packages_root(), pkg, "LocalState")
 
+    def _is_std(n):
+        return bool(re.match(r"^SURFACE-[\d.]+$", n, re.I))
+
     # 存档来自哪个版本？跟本机不一致就提醒一句（跨版本恢复多半能用，但风险不同）
     arc_vers = {v.get("version") for v in (index.get("app_versions") or []) if v.get("version")}
     now_vers = {v["version"] for v in app_versions() if v["version"]}
@@ -2106,26 +2170,90 @@ def _restore_from(root, target, yes, force, log, as_name=None):
                 machine_name = probe
                 break
 
-    # 预检：存档里的每个库目录必须存在且非空，所有目标库都不能被占用。
-    # 任何一项不通过都在修改数据之前中止，避免“前一个库已替换、后一个库失败”。
-    plan = []
+    # 预检（任何一项不通过都在修改数据之前中止，本机数据保持原样）：
+    #   1) 存档里每个库目录存在，且文件与清单逐字节一致（缺失 / 多出 / SHA-256 不符均中止）；
+    #   2) 同一应用包的多个存档目录不会写到同一个目标库（只保留其中最匹配的一个）；
+    #   3) 所有目标库都未被白板应用占用。
+    resolved = []
     for s in stores:
-        src_base = os.path.join(root, "store", s["package"], s["name"])
+        pkg, sname = s.get("package"), s.get("name")
+        if not pkg or not sname:
+            raise RuntimeError("存档索引损坏：stores 条目缺少 package/name，已中止；本机数据未被修改")
+        src_base = os.path.join(root, "store", pkg, sname)
         if not os.path.isdir(src_base):
             raise RuntimeError("存档不完整：缺少本地库目录 store/%s/%s，已中止；本机数据未被修改"
-                               % (s["package"], s["name"]))
-        has_file = False
-        for _dp, _dn, fns in os.walk(src_base):
-            if any(fn.upper() != "LOCK" for fn in fns):
-                has_file = True
-                break
-        if not has_file:
-            raise RuntimeError("存档不完整：store/%s/%s 为空，已中止；本机数据未被修改"
-                               % (s["package"], s["name"]))
-        base_dir = _base_of(s["package"])
-        name = resolve_store_name(base_dir, s["name"], log, as_name,
-                                  preferred=machine_name)
-        dest_base = os.path.join(base_dir, name)
+                               % (pkg, sname))
+        prefix = "store/%s/%s/" % (pkg, sname)
+        want = {}
+        for e in entries:
+            rel = e.get("rel") or ""
+            if e.get("kind") != "store" or not rel.startswith(prefix):
+                continue
+            sub_rel = rel[len(prefix):]
+            if not sub_rel or os.path.basename(sub_rel).upper() == "LOCK":
+                continue
+            want[sub_rel] = e.get("sha256")
+        if not want:
+            raise RuntimeError("存档不完整：清单中没有 store/%s/%s 的文件记录，已中止；本机数据未被修改"
+                               % (pkg, sname))
+        actual = {}
+        for dp, _dn, fns in os.walk(src_base):
+            for fn in fns:
+                if fn.upper() == "LOCK":
+                    continue
+                p = os.path.join(dp, fn)
+                actual[os.path.relpath(p, src_base).replace("\\", "/")] = p
+        missing = sorted(rel for rel in want if rel not in actual)
+        extra = sorted(rel for rel in actual if rel not in want)
+        if missing:
+            raise RuntimeError("存档不完整：清单列出的 %d 个文件在存档中缺失（如 %s），已中止；本机数据未被修改"
+                               % (len(missing), missing[0]))
+        if extra:
+            raise RuntimeError("存档内容与清单不一致：存在清单外的 %d 个文件（如 %s），已中止；本机数据未被修改"
+                               % (len(extra), extra[0]))
+        for rel, want_sha in want.items():
+            try:
+                got = sha256_file(actual[rel])
+            except OSError as e:
+                raise RuntimeError("存档文件无法读取：%s（%s），已中止；本机数据未被修改"
+                                   % (rel, e)) from None
+            if not want_sha or got != want_sha:
+                raise RuntimeError("存档校验失败：%s 的 SHA-256 与清单不符，已中止；本机数据未被修改"
+                                   % rel)
+        base_dir = _base_of(pkg)
+        name = resolve_store_name(base_dir, sname, log, as_name, preferred=machine_name)
+        resolved.append((s, src_base, os.path.join(base_dir, name)))
+
+    plan = []
+    seen = {}
+    for item in resolved:
+        s, _src, dest_base = item
+        key = os.path.normcase(os.path.abspath(dest_base))
+        if key in seen:
+            cur = plan[seen[key]]
+
+            def _rank(it):
+                nm = it[0]["name"]
+                return (1 if nm.lower() == os.path.basename(dest_base).lower() else 0,
+                        1 if _is_std(nm) else 0)
+
+            r_new, r_cur = _rank(item), _rank(cur)
+            if r_new == r_cur:
+                raise RuntimeError(
+                    "存档中同一应用包存在多个本地库目录（%s、%s），无法确定恢复到哪一个，已中止；本机数据未被修改"
+                    % (cur[0]["name"], s["name"]))
+            if r_new > r_cur:
+                log("! 同一应用包存在多个本地库目录，目标库 %s 只恢复 %s（忽略 %s）"
+                    % (dest_base, s["name"], cur[0]["name"]))
+                plan[seen[key]] = item
+            else:
+                log("! 同一应用包存在多个本地库目录，目标库 %s 只恢复 %s（忽略 %s）"
+                    % (dest_base, cur[0]["name"], s["name"]))
+            continue
+        seen[key] = len(plan)
+        plan.append(item)
+
+    for s, src_base, dest_base in plan:
         lock = os.path.join(dest_base, "LOCK")
         busy = False
         if os.path.isfile(lock):
@@ -2138,7 +2266,6 @@ def _restore_from(root, target, yes, force, log, as_name=None):
             raise RuntimeError("本地库正在被白板应用使用（LOCK 被占用）：%s。"
                                "请先完全退出 Microsoft Whiteboard，或加 --force 强制继续。"
                                % dest_base)
-        plan.append((s, src_base, dest_base))
 
     results = []
     for s, src_base, dest_base in plan:
@@ -2159,7 +2286,8 @@ def _restore_from(root, target, yes, force, log, as_name=None):
         prefix = "store/%s/%s/" % (s["package"], s["name"])
         want = {e["rel"][len(prefix):]: e.get("sha256")
                 for e in entries
-                if e.get("kind") == "store" and e.get("rel", "").startswith(prefix)}
+                if e.get("kind") == "store" and e.get("rel", "").startswith(prefix)
+                and os.path.basename(e.get("rel", "")).upper() != "LOCK"}
         bad = []
         for rel, want_sha in want.items():
             try:
@@ -2249,7 +2377,9 @@ def rebuild_archive_index(arc, log=None):
 def do_dump(store_dir, out_dir=None, progress=None, extract_assets=True,
             max_texts=5000):
     log = progress or (lambda msg: None)
-    store_dir = store_dir or (find_stores()[0]["path"] if find_stores() else None)
+    if not store_dir:
+        found = find_stores()
+        store_dir = found[0]["path"] if found else None
     if not store_dir or not os.path.isdir(store_dir):
         raise ValueError("找不到本地库目录")
     out_dir = out_dir or os.path.join(default_out_dir(), "本地库导出-" + now_stamp())
@@ -2281,10 +2411,11 @@ def do_dump(store_dir, out_dir=None, progress=None, extract_assets=True,
             p = os.path.join(store_dir, fn)
             if not os.path.isfile(p) or fn.upper() in ("LOCK", "LOG", "CURRENT", "LOG.OLD"):
                 continue
-            if fn.lower().endswith((".ldb", ".log", ".ldb")) or fn.startswith("MANIFEST"):
+            if fn.lower().endswith((".ldb", ".log", ".sst")) or fn.lower().startswith("manifest"):
                 continue
             try:
-                head = open(p, "rb").read(8)
+                with open(p, "rb") as fh:
+                    head = fh.read(8)
             except Exception:
                 continue
             if head.startswith(b"\x89PNG"):
@@ -2652,28 +2783,47 @@ def cmd_svg(args):
 
 
 def do_pack(archive, out_path=None, progress=None):
-    """把备份目录打成单个迁移包（zip，含清单）。"""
+    """把备份目录打成单个迁移包（zip，含清单）。
+
+    先写入临时文件，成功后再替换目标文件；输出落在存档目录内时不会把自己打进包里。
+    """
     log = progress or (lambda m: None)
     root, tmp = load_archive(archive)
     try:
-        out = out_path or (os.path.abspath(archive).rstrip("\\/") + ".mswbpack")
-        if os.path.exists(out):
-            os.remove(out)
+        out = os.path.abspath(out_path or (os.path.abspath(archive).rstrip("\\/") + ".mswbpack"))
         ensure_dir(os.path.dirname(out))
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-            for dirpath, _d, filenames in os.walk(root):
-                for fn in filenames:
-                    p = os.path.join(dirpath, fn)
-                    rel = os.path.relpath(p, root)
-                    z.write(p, rel)
-                    log("打包 %s（%s）" % (rel, human_size(os.path.getsize(p))))
-        return os.path.abspath(out)
+        part = out + ".part"
+        if os.path.exists(part):
+            os.remove(part)
+        try:
+            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+                for dirpath, _d, filenames in os.walk(root):
+                    for fn in filenames:
+                        p = os.path.join(dirpath, fn)
+                        ap = os.path.abspath(p)
+                        if ap == out or ap == part:
+                            continue          # 输出文件在存档目录内时跳过自身
+                        rel = os.path.relpath(p, root)
+                        z.write(p, rel)
+                        log("打包 %s（%s）" % (rel, human_size(os.path.getsize(p))))
+            os.replace(part, out)
+        except BaseException:
+            try:
+                if os.path.isfile(part):
+                    os.remove(part)
+            except OSError:
+                pass
+            raise
+        return out
     finally:
         cleanup_archive(tmp)
 
 
 def do_unpack(pack_path, out_dir=None, progress=None):
-    """校验并展开迁移包，返回落地目录。"""
+    """校验并展开迁移包，返回 (落地目录, 校验结果)。
+
+    展开失败或校验未通过时删除本次展开的目录，返回 (None, 校验结果)。
+    """
     log = progress or (lambda m: None)
     out_dir = out_dir or default_out_dir()
     ensure_dir(out_dir)
@@ -2684,18 +2834,34 @@ def do_unpack(pack_path, out_dir=None, progress=None):
         dest = os.path.join(out_dir, "%s (%d)" % (name, n))
         n += 1
     ensure_dir(dest)
-    with zipfile.ZipFile(pack_path) as z:
-        z.extractall(dest)
-    root = dest
-    if not os.path.isfile(os.path.join(root, MANIFEST_NAME)):
-        for sub in sorted(os.listdir(dest)):
-            cand = os.path.join(dest, sub)
-            if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, MANIFEST_NAME)):
-                root = cand
-                break
-    v = do_verify(root)
-    log("校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
-    return root, v
+    try:
+        try:
+            with zipfile.ZipFile(pack_path) as z:
+                z.extractall(dest)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError("迁移包无法读取或已损坏（%s：%s）" % (type(e).__name__, e)) from None
+        root = dest
+        if not os.path.isfile(os.path.join(root, MANIFEST_NAME)):
+            found = None
+            for sub in sorted(os.listdir(dest)):
+                cand = os.path.join(dest, sub)
+                if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, MANIFEST_NAME)):
+                    found = cand
+                    break
+            if not found:
+                raise RuntimeError("迁移包内缺少 manifest.json，不是有效的存档")
+            root = found
+        v = do_verify(root)
+        log("校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
+        if v["bad"] or v["missing"]:
+            for kind, rel in v["problems"][:5]:
+                log("  ! %s：%s" % (kind, rel))
+            shutil.rmtree(dest, ignore_errors=True)
+            return None, v
+        return root, v
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
 
 
 def cmd_pack(args):
@@ -2707,11 +2873,13 @@ def cmd_pack(args):
 
 def cmd_unpack(args):
     root, v = do_unpack(args.pack, args.out, progress=lambda m: print("· " + m))
-    print("\n落地目录：%s" % root)
-    print("校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
-    if v["missing"] or v["bad"]:
-        print("迁移包内容不完整，请勿用于还原。")
+    print("\n校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
+    for kind, rel in v["problems"][:10]:
+        print("  ! %s：%s" % (kind, rel))
+    if root is None:
+        print("迁移包内容不完整，本次展开内容已清除，请勿用于还原。")
         return 4
+    print("\n落地目录：%s" % root)
     print("写回本机应用数据：mswb restore \"%s\" --yes（请先完全退出 Microsoft Whiteboard）" % root)
     return 0
 

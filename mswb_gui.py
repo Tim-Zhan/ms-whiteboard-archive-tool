@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import zipfile
 from tkinter import ttk, filedialog, messagebox
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -285,6 +286,19 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showinfo("无法打开", "%s\n%s" % (path, e))
 
+    def _ensure_closed(self):
+        """写入数据前确认白板应用已退出；应用在运行时询问是否立即关闭。"""
+        if not whiteboard_running():
+            return True
+        if not messagebox.askyesno(
+                "Microsoft Whiteboard 正在运行",
+                "写入数据前需关闭 Microsoft Whiteboard。\n\n是否立即关闭？未保存的内容将丢失。"):
+            return False
+        if not close_whiteboard():
+            messagebox.showwarning("无法关闭应用", "未能完全关闭，请手动关闭后重试。")
+            return False
+        return True
+
     def refresh_quick(self):
         stores = mswb.find_stores()
         baks = list_local_backups()
@@ -304,7 +318,7 @@ class App(tk.Tk):
             line3 = "可恢复的历史版本：%d 个，最近一次 %s（⑤ 恢复历史版本）" % (
                 len(rb), rb[0]["when"][:16])
         else:
-            line3 = "可恢复的历史版本：无（执行还原或导入时自动创建备份）"
+            line3 = "可恢复的历史版本：无（还原、导入前自动创建，⑥ 可手动创建）"
         self.lbl_state.configure(text=line1 + "\n" + line2 + "\n" + line3)
 
     def quick_backup(self):
@@ -359,14 +373,8 @@ class App(tk.Tk):
         return picked["i"]
 
     def _apply(self, path, label):
-        if whiteboard_running():
-            if not messagebox.askyesno(
-                    "Microsoft Whiteboard 正在运行",
-                    "写入数据前需关闭 Microsoft Whiteboard。\n\n是否立即关闭？未保存的内容将丢失。"):
-                return
-            if not close_whiteboard():
-                messagebox.showwarning("无法关闭应用", "未能完全关闭，请手动关闭后重试。")
-                return
+        if not self._ensure_closed():
+            return
         if not messagebox.askyesno(
                 "确认" + label,
                 "将使用以下存档替换本机数据：\n\n%s\n\n"
@@ -521,14 +529,8 @@ class App(tk.Tk):
         if i is None:
             return
         g = groups[i]
-        if whiteboard_running():
-            if not messagebox.askyesno(
-                    "Microsoft Whiteboard 正在运行",
-                    "恢复前需关闭 Microsoft Whiteboard。\n\n是否立即关闭？未保存的内容将丢失。"):
-                return
-            if not close_whiteboard():
-                messagebox.showwarning("无法关闭应用", "未能完全关闭，请手动关闭后重试。")
-                return
+        if not self._ensure_closed():
+            return
         if not messagebox.askyesno(
                 "确认恢复",
                 "将把本机数据恢复至 %s 的状态。\n\n"
@@ -717,6 +719,8 @@ class App(tk.Tk):
         arc = self.var_arc.get().strip()
         if not arc:
             messagebox.showinfo("提示", "请先选择存档目录或 zip 文件。")
+            return
+        if not self._ensure_closed():
             return
         if not messagebox.askyesno(
                 "确认恢复",
@@ -930,7 +934,7 @@ class App(tk.Tk):
                 self.w("  " + x)
             if messagebox.askyesno("导出完成", "已导出 %d 个文件至：\n%s\n\n是否打开该目录？"
                                     % (len(paths), out)):
-                os.startfile(out)
+                self._open(out)
 
         self.run(job, "正在导出", done)
 
@@ -942,18 +946,23 @@ class App(tk.Tk):
         def job(log):
             tmp = os.path.join(os.environ.get("TEMP", os.path.expanduser("~")), "mswb_preview")
             os.makedirs(tmp, exist_ok=True)
-            return export_svg_of(p, tmp, log)
+            svg = export_svg_of(p, tmp, log)
+            if not svg:
+                return None, None
+            png = svg[:-4] + ".png"
+            try:
+                os.remove(png)          # 清掉上次的预览，避免渲染失败时误用旧图
+            except OSError:
+                pass
+            ok, _msg = mswb.svg_to_png(svg, png, 1400, 1000)
+            return svg, (png if ok else None)
 
-        def done(svg):
+        def done(r):
+            svg, png = r
             if not svg:
                 messagebox.showinfo("预览", "这个文件没有可渲染的几何内容。")
                 return
-            png = svg[:-4] + ".png"
-            ok, msg = mswb.svg_to_png(svg, png, 1400, 1000)
-            if ok:
-                os.startfile(png)
-            else:
-                os.startfile(svg)
+            self._open(png if png else svg)
 
         self.run(job, "正在生成预览", done)
 
@@ -1082,13 +1091,16 @@ class App(tk.Tk):
 
         def done(r):
             root, v = r
+            if root is None:
+                messagebox.showwarning(
+                    "校验未通过",
+                    "完好 %d　不符 %d　缺失 %d\n\n迁移包不完整，本次展开内容已清除，请勿用于还原。"
+                    % (v["ok"], v["bad"], v["missing"]))
+                return
             msg = "展开到：%s\n\n完好 %d　不符 %d　缺失 %d" % (
                 root, v["ok"], v["bad"], v["missing"])
-            if v["missing"] or v["bad"]:
-                messagebox.showwarning("校验未通过", msg + "\n\n迁移包不完整，请勿用于还原。")
-            else:
-                messagebox.showinfo("校验通过", msg + "\n\n可在「概览」页使用该目录执行还原。")
-                self.var_arc.set(root)
+            messagebox.showinfo("校验通过", msg + "\n\n可在「概览」页使用该目录执行还原。")
+            self.var_arc.set(root)
 
         self.run(job, "正在展开并校验", done)
 
@@ -1121,8 +1133,9 @@ Microsoft Whiteboard 本地数据备份与迁移工具
       再经应用内「插入 → 图片」使用。
 
 四、使用要求
-   1. 数据目录：%%LOCALAPPDATA%%\\Packages\\Microsoft.Whiteboard_8wekyb3d8bbwe\\LocalState\\
-      下的 SURFACE-*.50 子目录。本工具对该目录整体复制或替换。
+   1. 数据目录：%%LOCALAPPDATA%%\\Packages\\ 下 Microsoft.Whiteboard 与
+      Microsoft.Whiteboard.Optimized 两个包的 LocalState\\SURFACE-*.50 子目录。
+      本工具对这些目录整体复制或替换。
    2. 写入前须完全退出 Microsoft Whiteboard，否则数据可能被占用或覆盖。
    3. 自动备份与还原点占用与原始数据相当的磁盘空间。
 
@@ -1214,6 +1227,18 @@ def list_local_backups():
                 with open(os.path.join(p, mswb.INDEX_NAME), encoding="utf-8") as f:
                     j = json.load(f)
                 files, bytes_ = j.get("files", 0), j.get("bytes", 0)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            try:
+                with zipfile.ZipFile(p) as z:
+                    for nm in z.namelist():
+                        low_nm = nm.lower()
+                        if (low_nm == mswb.INDEX_NAME
+                                or low_nm.endswith("/" + mswb.INDEX_NAME)) and nm.count("/") <= 1:
+                            j = json.loads(z.read(nm).decode("utf-8"))
+                            files, bytes_ = j.get("files", 0), j.get("bytes", 0)
+                            break
             except Exception:  # noqa: BLE001
                 pass
         out.append({"path": p, "kind": kind, "mtime": mt, "files": files, "bytes": bytes_})
