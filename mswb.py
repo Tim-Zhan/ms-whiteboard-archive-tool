@@ -55,7 +55,7 @@ import zipfile
 from collections import Counter, OrderedDict
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.3.3"
+VERSION = "2.3.4"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -286,11 +286,11 @@ def doctor(progress=None):
            "tested_list": list(TESTED_VERSIONS)}
     vers = {v["version"] for v in res["versions"] if v["version"]}
     if not res["versions"]:
-        res["warnings"].append("没找到微软白板的应用包：可能没装，或者包名/安装方式变了")
+        res["warnings"].append("未检测到 Microsoft Whiteboard 应用包：可能未安装，或包名、安装方式发生变化")
     elif vers and not (vers & set(TESTED_VERSIONS)):
         res["warnings"].append(
-            "装的是 %s；实际跑过完整流程的是 %s。存储结构没变的话照样能用，"
-            "先看下面的读数：库能读出来、有 .ldb 就说明结构一样"
+            "当前版本为 %s；已完成全流程验证的版本为 %s。若存储结构未变，通常仍可使用。"
+            "请检查以下读数：库能读取且存在 .ldb 文件"
             % ("/".join(sorted(vers)), "、".join(TESTED_VERSIONS)))
 
     stores = find_stores()
@@ -318,23 +318,23 @@ def doctor(progress=None):
             recs, clean = journal_scan(os.path.join(s["path"], logname))
             item["log_records"], item["log_clean"] = recs, clean
             if not clean:
-                res["warnings"].append("%s 的日志尾部有半截记录（上次可能被强杀）；"
-                                       "读库时会按 LevelDB 规则忽略半截" % s["name"])
+                res["warnings"].append("%s 的日志尾部存在不完整记录（可能由上次异常退出导致）；"
+                                       "读取时将按 LevelDB 规则忽略不完整记录" % s["name"])
         else:
             item["log_records"], item["log_clean"] = 0, True
-            res["warnings"].append("%s 没有 .log（数据都在 .ldb 里）：不影响备份与还原"
+            res["warnings"].append("%s 没有 .log 文件（数据均在 .ldb 中）：不影响备份与还原"
                                    % s["name"])
         mst = manifest_state(s["path"])
         item["manifest_log"] = (mst or {}).get("log_number")
         if not mst:
-            res["warnings"].append("%s 的 MANIFEST 读不懂：只能整库替换，不要手工改库" % s["name"])
+            res["warnings"].append("%s 的 MANIFEST 无法解析：仅可使用整库替换，请勿手工修改数据库" % s["name"])
         comp = leveldb_comparator(s["path"])
         item["comparator"] = comp
         if comp and "Bytewise" not in comp:
-            res["warnings"].append("%s 用了非字节序比较器 %s：读库结果可能不准，只用整库替换"
+            res["warnings"].append("%s 使用了非字节序比较器 %s：键值读取结果可能不准确，仅可使用整库替换"
                                    % (s["name"], comp))
         if item["nonstandard"]:
-            res["warnings"].append("%s 不是 SURFACE-* 命名，是按兜底规则认出来的，请确认它是白板的库"
+            res["warnings"].append("%s 不符合 SURFACE-* 命名规则，系按兜底规则识别，请确认其确为白板的本地库"
                                    % s["name"])
         res["stores"].append(item)
     return res
@@ -1285,7 +1285,7 @@ def svg_to_png(svg_path, png_path, width=1600, height=1200, timeout=90):
     """用本机 Edge/Chrome 无头模式把 SVG 渲染成 PNG（无需第三方库）。"""
     exe = find_browser()
     if not exe:
-        return False, "没找到 Edge/Chrome，无法渲染 PNG"
+        return False, "未找到 Edge/Chrome，无法渲染 PNG"
     svg_path = os.path.abspath(svg_path)
     png_path = os.path.abspath(png_path)
     html = ('<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#fff}'
@@ -1590,7 +1590,7 @@ def backup_readme(index):
         "数据总量：%s" % human_size(index.get("bytes", 0)),
         "",
         "目录结构：",
-        "  store/    微软白板应用的本地库（LevelDB + 图片资产），原样复制",
+        "  store/    Microsoft Whiteboard 本地库（LevelDB + 图片资产），原样复制",
         "  boards/   收集到的 .whiteboard 文件（.zclboard 不备份）",
         "  manifest.json  每个文件的来源、大小、SHA-256（校验用）",
         "  index.json     汇总信息",
@@ -1598,8 +1598,8 @@ def backup_readme(index):
         "校验：mswb verify <本目录>",
         "恢复：mswb restore <本目录> --yes",
         "",
-        "注意：恢复前请先完全退出微软白板应用（任务栏也要退），",
-        "      否则本地库文件被占用。本工具会自动先备份现有数据再覆盖。",
+        "注意：恢复前请完全退出 Microsoft Whiteboard（含任务栏托盘），",
+        "      否则本地库文件会被占用。写入前本工具将自动备份现有数据。",
         "",
     ]
     for s in index.get("stores", []):
@@ -1622,7 +1622,7 @@ def load_archive(arc):
             if MANIFEST_NAME in filenames:
                 return dirpath, tmp
         shutil.rmtree(tmp, ignore_errors=True)
-        raise ValueError("压缩包里没找到 manifest.json")
+        raise ValueError("压缩包内缺少 manifest.json")
     if not os.path.isdir(arc):
         raise ValueError("不是备份目录或 zip：%s" % arc)
     if os.path.isfile(os.path.join(arc, MANIFEST_NAME)):
@@ -1631,7 +1631,7 @@ def load_archive(arc):
         sub = os.path.join(arc, name)
         if os.path.isdir(sub) and os.path.isfile(os.path.join(sub, MANIFEST_NAME)):
             return sub, None
-    raise ValueError("目录里没找到 manifest.json")
+    raise ValueError("目录内缺少 manifest.json")
 
 
 def cleanup_archive(tmp):
@@ -1720,7 +1720,7 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
     """
     if forced:
         if log:
-            log("按指定名字恢复：%s" % forced)
+            log("按指定库名恢复：%s" % forced)
         return forced
     if not os.path.isdir(base_dir):
         return archived
@@ -1747,16 +1747,16 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
     if not cands:
         if preferred:
             if log:
-                log("这台机器白板用库名 %s，按它写入（备份里叫 %s）"
+                log("本机应用使用库名 %s，按该名称写入（存档中为 %s）"
                     % (preferred, archived))
             return preferred
         if log:
-            log("应用还没建库目录，按备份名字新建：%s" % archived)
+            log("应用尚未创建库目录，按存档中的名称创建：%s" % archived)
         return archived
     cands.sort(key=lambda t: (-t[0], -t[1], t[2]))
     best = cands[0][2]
     if best != archived and log:
-        log("应用现在用的是 %s（备份里叫 %s），按现用名写入" % (best, archived))
+        log("应用当前使用 %s（存档中为 %s），按当前名称写入" % (best, archived))
     return best
 
 
@@ -1785,7 +1785,7 @@ def _check_space(need, path):
     except OSError:
         return
     if need and free < need + (20 << 20):
-        raise RuntimeError("磁盘空间不够：这一步还要 %s，%s 只剩 %s。先清点空间再来。"
+        raise RuntimeError("磁盘空间不足：本步骤需要 %s，%s 仅剩 %s。请先释放空间。"
                            % (human_size(need), path, human_size(free)))
 
 
@@ -1827,6 +1827,15 @@ def replace_store(src, dest, log=None):
     LOCK 不复制，让应用自己建。
     """
     log = log or (lambda m: None)
+    if not os.path.isdir(src):
+        raise RuntimeError("源目录不存在：%s" % src)
+    has_file = False
+    for _dp, _dn, fns in os.walk(src):
+        if any(fn.upper() != "LOCK" for fn in fns):
+            has_file = True
+            break
+    if not has_file:
+        raise RuntimeError("源目录中没有可写入的文件：%s" % src)
     _check_space(_tree_size(src), os.path.dirname(dest) or dest)
     ensure_dir(dest)
     stuck = 0
@@ -1851,8 +1860,8 @@ def replace_store(src, dest, log=None):
                 shutil.copy2(sp, dp)
                 n_copy += 1
     except BaseException as e:  # noqa: BLE001
-        raise RuntimeError("写库中途失败（%s：%s）。目标库现在不完整，"
-                           "请在工具里点「⑥ 一键回退」退回刚才自动留的那份底"
+        raise RuntimeError("写入中途失败（%s：%s）。目标库当前不完整，"
+                           "请在工具中执行「⑤ 恢复历史版本」恢复至操作前的备份"
                            "（命令行：mswb rollback --yes）" % (type(e).__name__, e)) from None
     return n_copy, stuck
 
@@ -1868,8 +1877,9 @@ def _stamp_ts(stamp):
 def list_rollbacks(target=None):
     """列出“改动前自动备份”的时间点，按时间从新到旧。
 
-    一次操作会给主包和优化包各留一份，两者时间戳通常完全相同（偶尔差一两秒），
-    按时间戳合并成一个时间点看。同一个包里出现两份，一定是另一次操作，不混。
+    一次操作会给主包和优化包各留一份，两者时间戳通常相同（偶尔差一两秒），
+    按时间戳合并成一个时间点看。合并条件：标签相同（自动备份 / 手动还原点）、
+    时间相差不超过 3 秒、同一个包不重复。不同操作的时间戳即使重合也不会混在一起。
     """
     base = target or packages_root()
     found = []
@@ -1895,27 +1905,31 @@ def list_rollbacks(target=None):
                 continue
             store_name, stamp = n.split(tag, 1)
             found.append({"package": pkg, "name": store_name, "stamp": stamp,
-                          "ts": _stamp_ts(stamp), "path": p,
+                          "tag": tag, "ts": _stamp_ts(stamp), "path": p,
                           "manual": tag == ".rollback-",
                           "files": sum(len(f) for _d, _s, f in os.walk(p)),
                           "bytes": _tree_size(p)})
     found.sort(key=lambda x: (x["ts"], x["package"]))
     groups = []
     for it in found:
-        g = groups[-1] if groups else None
-        if (g is not None and abs(it["ts"] - g["ts"]) <= 3
-                and not any(x["package"] == it["package"] for x in g["items"])):
-            g["items"].append(it)
-            g["files"] += it["files"]
-            g["bytes"] += it["bytes"]
-            g["manual"] = g["manual"] or it["manual"]
+        hit = None
+        for g in groups:
+            if (g["tag"] == it["tag"] and abs(it["ts"] - g["ts"]) <= 3
+                    and not any(x["package"] == it["package"] for x in g["items"])):
+                hit = g
+                break
+        if hit is not None:
+            hit["items"].append(it)
+            hit["files"] += it["files"]
+            hit["bytes"] += it["bytes"]
+            hit["manual"] = hit["manual"] or it["manual"]
         else:
-            groups.append({"ts": it["ts"], "stamp": it["stamp"],
+            groups.append({"ts": it["ts"], "stamp": it["stamp"], "tag": it["tag"],
                            "when": time.strftime("%Y-%m-%d %H:%M:%S",
                                                  time.localtime(it["ts"])),
                            "manual": it["manual"],
                            "items": [it], "files": it["files"], "bytes": it["bytes"]})
-    groups.sort(key=lambda g: -g["ts"])
+    groups.sort(key=lambda g: (-g["ts"], g["tag"]))
     return groups
 
 
@@ -1931,25 +1945,27 @@ def pick_rollback(stamp=None, target=None):
     for g in groups:
         if digits and "".join(ch for ch in g["stamp"] if ch.isdigit()).startswith(digits):
             return g
-    raise RuntimeError("没找到时间点 %s；可用的有：%s"
+    raise RuntimeError("未找到匹配的时间点 %s；可用时间点：%s"
                        % (stamp, "、".join(g["stamp"] for g in groups[:8])))
 
 
 def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
                 stamp=None):
-    """把白板退回到某次操作前的自动备份。
+    """把白板恢复至某次写入前的自动备份。
 
-    回退本身也会先留一份底，所以“退错了”还能再退回来。
+    恢复本身也会先备份，所以可以再恢复至更早的时间点。
     """
     log = progress or (lambda m: None)
     if group is None or isinstance(group, str):
         group = pick_rollback(group or stamp, target)
     if not yes:
         raise RuntimeError("恢复将覆盖当前本地库，需 --yes 确认")
-    results = []
+    # 预检：源目录存在、目标库未被占用。任何一项不通过都在修改数据之前中止
+    plan = []
     for it in group["items"]:
+        if not os.path.isdir(it["path"]):
+            raise RuntimeError("备份目录不存在：%s" % it["path"])
         base_dir = _pack_base(it["package"], target)
-        ensure_dir(base_dir)
         dest = os.path.join(base_dir, resolve_store_name(base_dir, it["name"], log))
         lock = os.path.join(dest, "LOCK")
         if os.path.isfile(lock) and not force:
@@ -1957,14 +1973,18 @@ def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
                 with open(lock, "r+b"):
                     pass
             except Exception:  # noqa: BLE001
-                raise RuntimeError("本地库正在被白板应用使用（LOCK 被占用）。"
-                                   "请先完全退出 Microsoft Whiteboard。")
-        log("回退到 %s：%s" % (it["stamp"], dest))
+                raise RuntimeError("本地库正在被白板应用使用（LOCK 被占用）：%s。"
+                                   "请先完全退出 Microsoft Whiteboard。" % dest)
+        plan.append((it, base_dir, dest))
+    results = []
+    for it, base_dir, dest in plan:
+        ensure_dir(base_dir)
+        log("恢复至 %s：%s" % (it["stamp"], dest))
         if os.path.isdir(dest) and _looks_like_store(dest):
             safety_copy(dest, log)
         n, stuck = replace_store(it["path"], dest, log)
         if stuck:
-            log("! 有 %d 个旧文件删不掉（应用可能还在运行）" % stuck)
+            log("! 有 %d 个旧文件无法删除（应用可能仍在运行）" % stuck)
         want = bad = 0
         for dirpath, _dirs, files in os.walk(it["path"]):
             for fn in files:
@@ -1980,14 +2000,14 @@ def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
                     bad += 1
         results.append({"store": it["name"], "dest": dest, "files": n,
                         "checked": want, "bad": bad, "stamp": it["stamp"]})
-        log("已写回 %d 个文件，复核 %d/%d 一致" % (n, want - bad, want))
+        log("已写入 %d 个文件，复核 %d/%d 一致" % (n, want - bad, want))
     return results
 
 
 def create_rollback_point(target=None, progress=None):
-    """手动存一个回档点：把应用正在用的库整份复制成 <库名>.rollback-<时间戳>。
+    """手动创建还原点：把应用正在用的库整份复制成 <库名>.rollback-<时间戳>。
 
-    和自动备份放在一起，⑥ 一键回退里能看到、能选。
+    与自动备份放在一起，在「⑤ 恢复历史版本」中可见、可选。
     """
     log = progress or (lambda m: None)
     base = target or packages_root()
@@ -2023,19 +2043,24 @@ def create_rollback_point(target=None, progress=None):
         while os.path.exists(dst):
             dst = "%s.rollback-%s-%d" % (src, stamp, k)
             k += 1
-        shutil.copytree(src, dst, dirs_exist_ok=True)
-        want = sum(len(f) for _d, _s, f in os.walk(src))
-        got = sum(len(f) for _d, _s, f in os.walk(dst))
-        if got != want:
+        try:
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+            want = sum(len(f) for _d, _s, f in os.walk(src))
+            got = sum(len(f) for _d, _s, f in os.walk(dst))
+            if got != want:
+                raise RuntimeError("还原点不完整（%d/%d 个文件）" % (got, want))
+        except BaseException as e:  # noqa: BLE001
             shutil.rmtree(dst, ignore_errors=True)
-            raise RuntimeError("回档点没存完整（%d/%d 个文件），已清掉；原库没有被改动"
-                               % (got, want))
-        log("回档点 %s（%d 个文件，%s）"
+            if isinstance(e, RuntimeError):
+                raise
+            raise RuntimeError("创建还原点失败（%s：%s），已清理未完成的目录；原库未被修改"
+                               % (type(e).__name__, e)) from None
+        log("还原点 %s（%d 个文件，%s）"
             % (os.path.basename(dst), got, human_size(need)))
         made.append({"package": pkg, "store": os.path.basename(src), "path": dst,
                      "files": got, "bytes": need, "stamp": stamp})
     if not made:
-        raise RuntimeError("没找到可以打点的白板数据（微软白板还没在这台机器上打开过？）")
+        raise RuntimeError("未找到可创建还原点的白板数据（请确认 Microsoft Whiteboard 已在本机启动过）")
     return made
 
 
@@ -2045,6 +2070,8 @@ def _restore_from(root, target, yes, force, log, as_name=None):
     stores = index.get("stores") or []
     if not stores:
         raise ValueError("这个备份里没有本地库（只有白板文件），无需恢复")
+    if not yes:
+        raise RuntimeError("恢复会覆盖现有本地库，需要 --yes 确认")
 
     entries = []
     mpath = os.path.join(root, MANIFEST_NAME)
@@ -2064,8 +2091,8 @@ def _restore_from(root, target, yes, force, log, as_name=None):
     arc_vers = {v.get("version") for v in (index.get("app_versions") or []) if v.get("version")}
     now_vers = {v["version"] for v in app_versions() if v["version"]}
     if arc_vers and now_vers and not (arc_vers & now_vers):
-        log("! 存档来自白板 %s，本机是 %s：版本不同，应用可能对旧库做格式升级；"
-            "建议先 ① 存一份现在的，再还原"
+        log("! 存档来自白板 %s，本机为 %s：版本不同，应用可能对旧库执行格式升级；"
+            "建议先执行 ① 保存存档，再还原"
             % ("/".join(sorted(arc_vers)), "/".join(sorted(now_vers))))
 
     # 先看这台机器上白板当前用的是哪个库名（可能是 DESKTOP-XXX.50），
@@ -2079,14 +2106,26 @@ def _restore_from(root, target, yes, force, log, as_name=None):
                 machine_name = probe
                 break
 
-    results = []
+    # 预检：存档里的每个库目录必须存在且非空，所有目标库都不能被占用。
+    # 任何一项不通过都在修改数据之前中止，避免“前一个库已替换、后一个库失败”。
+    plan = []
     for s in stores:
+        src_base = os.path.join(root, "store", s["package"], s["name"])
+        if not os.path.isdir(src_base):
+            raise RuntimeError("存档不完整：缺少本地库目录 store/%s/%s，已中止；本机数据未被修改"
+                               % (s["package"], s["name"]))
+        has_file = False
+        for _dp, _dn, fns in os.walk(src_base):
+            if any(fn.upper() != "LOCK" for fn in fns):
+                has_file = True
+                break
+        if not has_file:
+            raise RuntimeError("存档不完整：store/%s/%s 为空，已中止；本机数据未被修改"
+                               % (s["package"], s["name"]))
         base_dir = _base_of(s["package"])
         name = resolve_store_name(base_dir, s["name"], log, as_name,
                                   preferred=machine_name)
         dest_base = os.path.join(base_dir, name)
-        log("恢复 %s → %s" % (s["name"], dest_base))
-        # 检查占用
         lock = os.path.join(dest_base, "LOCK")
         busy = False
         if os.path.isfile(lock):
@@ -2096,18 +2135,20 @@ def _restore_from(root, target, yes, force, log, as_name=None):
             except Exception:
                 busy = True
         if busy and not force:
-            raise RuntimeError("本地库正在被白板应用使用（LOCK 被占用）。"
-                               "请先完全退出 Microsoft Whiteboard，或加 --force 强制继续。")
-        if not yes:
-            raise RuntimeError("恢复会覆盖现有本地库，需要 --yes 确认")
+            raise RuntimeError("本地库正在被白板应用使用（LOCK 被占用）：%s。"
+                               "请先完全退出 Microsoft Whiteboard，或加 --force 强制继续。"
+                               % dest_base)
+        plan.append((s, src_base, dest_base))
 
+    results = []
+    for s, src_base, dest_base in plan:
+        log("恢复 %s → %s" % (s["name"], dest_base))
         if os.path.isdir(dest_base):
             safety_copy(dest_base, log)
         ensure_dir(dest_base)
-        src_base = os.path.join(root, "store", s["package"], s["name"])
         n, stuck = replace_store(src_base, dest_base, log)
         if stuck:
-            log("! 有 %d 个旧文件删不掉（应用可能还在运行），已继续覆盖" % stuck)
+            log("! 有 %d 个旧文件无法删除（应用可能仍在运行），已继续写入" % stuck)
         else:
             log("已清空目标库旧文件，整库替换")
         results.append({"store": s["name"], "dest": dest_base, "files": n})
@@ -2408,12 +2449,12 @@ def cmd_restore(args):
 
 def cmd_mark(args):
     made = create_rollback_point(target=args.to, progress=lambda m: print("· " + m))
-    print("\n回档点已创建：")
+    print("\n还原点已创建：")
     for m in made:
         print("  · %s" % m["path"])
         print("    %d 个文件，%s" % (m["files"], human_size(m["bytes"])))
-    print("\n以后想回到这个状态：rollback --list 找到 %s，再 rollback %s --yes"
-          % (made[0]["stamp"], made[0]["stamp"]))
+    print("\n恢复至该状态：先执行 rollback --list 查看时间点，再执行 rollback %s --yes"
+          % made[0]["stamp"])
     return 0
 
 
@@ -2427,7 +2468,7 @@ def cmd_rollback(args):
         print("可恢复的历史版本（按时间倒序）：")
         for i, g in enumerate(gs):
             print("  [%d] %s%s   %d 个库  %d 个文件  %s"
-                  % (i, g["when"], "（手动点）" if g.get("manual") else "",
+                  % (i, g["when"], "（手动还原点）" if g.get("manual") else "",
                      len(g["items"]), g["files"], human_size(g["bytes"])))
             for it in g["items"]:
                 print("        %s" % it["path"])
@@ -2437,7 +2478,7 @@ def cmd_rollback(args):
         return 2
     res = do_rollback(stamp=args.stamp, target=args.to, yes=True,
                       force=args.force, progress=lambda m: print("· " + m))
-    print("\n回退完成")
+    print("\n恢复完成")
     bad = 0
     for r in res:
         print("  · %s → %s" % (r["store"], r["dest"]))
@@ -2475,7 +2516,7 @@ def cmd_doctor(args):
         if s["log"]:
             print("    日志 %s：%d 条记录，%s"
                   % (s["log"], s["log_records"],
-                     "完整" if s["log_clean"] else "尾部不干净"))
+                     "完整" if s["log_clean"] else "尾部不完整"))
         else:
             print("    日志：没有（不影响备份与还原）")
     print("\n结论：")
@@ -2588,8 +2629,8 @@ def cmd_check(args):
     if r["texts"]:
         print("\n文本：%s" % " / ".join(t.strip()[:40] for t in r["texts"]))
     if r["verdict"] == "synthetic":
-        print("\n含义：这个文件结构合规，但里面的画布对象不是应用导出的原生对象；"
-              "官方应用读不到它的几何，别把它当成“官方存档”。")
+        print("\n说明：该文件结构合规，但其中的画布对象并非应用导出的原生对象；"
+              "官方应用无法读取其几何数据，不应视为可用的应用存档。")
     if args.verbose:
         print("\n路径清单：")
         for p in r["paths"]:
@@ -2605,8 +2646,8 @@ def cmd_svg(args):
         print("渲染失败：%s" % msg)
         return 4
     print("SVG → PNG：%s（%s）" % (dst, human_size(os.path.getsize(dst))))
-    print("用途：在官方白板里「插入 → 图片」把这张图放进去；若要可编辑，再选中它用应用内的"
-          "墨迹转换（ConvertImageToInk）试试，本工具不伪造那一步。")
+    print("用途：在应用中通过「插入 → 图片」插入该 PNG；如需可编辑墨迹，"
+          "可在应用内对选中图片执行墨迹转换（ConvertImageToInk）。本工具不模拟该步骤。")
     return 0
 
 
@@ -2669,9 +2710,9 @@ def cmd_unpack(args):
     print("\n落地目录：%s" % root)
     print("校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
     if v["missing"] or v["bad"]:
-        print("包里内容不完整，别拿去恢复。")
+        print("迁移包内容不完整，请勿用于还原。")
         return 4
-    print("要写回本机应用数据：mswb restore \"%s\" --yes（先完全退出白板应用）" % root)
+    print("写回本机应用数据：mswb restore \"%s\" --yes（请先完全退出 Microsoft Whiteboard）" % root)
     return 0
 
 
@@ -2767,7 +2808,7 @@ def build_parser():
     p.add_argument("stamp", nargs="?", help="时间点，可只写前几位（如 20261213）；不给就用最近一个")
     p.add_argument("--list", action="store_true", help="只列出来，不动数据")
     p.add_argument("--to", help="包目录（默认本机 %LOCALAPPDATA%\\Packages）")
-    p.add_argument("--yes", action="store_true", help="确认回退")
+    p.add_argument("--yes", action="store_true", help="确认恢复")
     p.add_argument("--force", action="store_true", help="本地库被占用时强制继续")
     p.set_defaults(func=cmd_rollback)
 
