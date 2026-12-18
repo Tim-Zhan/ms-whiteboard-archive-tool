@@ -79,13 +79,13 @@ class App(tk.Tk):
         p = _ack_path()
         if os.path.isfile(p):
             return
+        messagebox.showinfo("使用须知 / 免责声明", DISCLAIMER)
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "w", encoding="utf-8") as f:
                 f.write("acknowledged " + time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
         except OSError:
             pass
-        messagebox.showinfo("使用须知 / 免责声明", DISCLAIMER)
 
     # ---------------- 外观 ----------------
     def _style(self):
@@ -202,7 +202,10 @@ class App(tk.Tk):
                     self.prog.stop()
                     self.status.configure(text="就绪")
                     if item[2]:
-                        item[2](item[1])
+                        try:
+                            item[2](item[1])
+                        except Exception as e:  # noqa: BLE001
+                            self.w("✗ 界面回调异常：%s" % e)
                 elif item[0] == "err":
                     self.busy = False
                     self.prog.stop()
@@ -499,7 +502,7 @@ class App(tk.Tk):
             messagebox.showinfo(
                 "还原点已创建",
                 "已创建：%d 个库，共 %d 个文件，%s。\n\n"
-                "恢复方式：⑤ 恢复历史版本 → 选择「%s」\n"
+                "恢复方式：⑤ 恢复历史版本 → 选择「%s（手动还原点）」\n"
                 "（还原点位于 LocalState 目录，与当前数据同盘）"
                 % (len(res), files, mswb.human_size(sum(r["bytes"] for r in res)), when))
 
@@ -685,9 +688,9 @@ class App(tk.Tk):
             if z:
                 self.w("  压缩包：%s" % z)
             if messagebox.askyesno("存档已创建", "存档位置：\n%s\n\n是否打开该目录？" % arc):
-                os.startfile(os.path.dirname(arc))
+                self._open(arc)
 
-        self.run(job, "正在备份（本地库较大时需要一会儿）", done)
+        self.run(job, "正在备份（数据量较大时可能耗时较长）", done)
 
     def do_verify(self):
         arc = self.var_arc.get().strip()
@@ -820,7 +823,7 @@ class App(tk.Tk):
             messagebox.showinfo("导出完成", "已导出到：\n%s\n\n键 %d 个，文本 %d 条，图片资产 %d 个。"
                                 % (st["out"], st["keys"], st["texts"], st["assets"]))
 
-        self.run(job, "正在导出本地库（键值可能很多，稍等）", done)
+        self.run(job, "正在导出本地库（键值数量可能较多）", done)
 
     def open_export_dir(self):
         if self.export_dir and os.path.isdir(self.export_dir):
@@ -988,7 +991,7 @@ class App(tk.Tk):
                          "换机、重装或更换硬盘时，先展开校验，再写回本机。",
                   style="Hint.TLabel").pack(anchor="w", pady=(2, 10))
 
-        box = ttk.LabelFrame(f, text="① 打包（在这台机器上）", padding=10)
+        box = ttk.LabelFrame(f, text="① 打包（源设备）", padding=10)
         box.pack(fill="x")
         r1 = ttk.Frame(box)
         r1.pack(fill="x")
@@ -1004,7 +1007,7 @@ class App(tk.Tk):
         ttk.Label(r2, text="包内含逐文件 SHA-256，可用于跨设备完整性验证",
                   style="Hint.TLabel").pack(side="left", padx=10)
 
-        box2 = ttk.LabelFrame(f, text="② 展开（在那台机器上）", padding=10)
+        box2 = ttk.LabelFrame(f, text="② 展开（目标设备）", padding=10)
         box2.pack(fill="x", pady=12)
         r3 = ttk.Frame(box2)
         r3.pack(fill="x")
@@ -1084,7 +1087,7 @@ class App(tk.Tk):
             if v["missing"] or v["bad"]:
                 messagebox.showwarning("校验未通过", msg + "\n\n迁移包不完整，请勿用于还原。")
             else:
-                messagebox.showinfo("校验通过", msg + "\n\n可以到①页用这个目录做恢复。")
+                messagebox.showinfo("校验通过", msg + "\n\n可在「概览」页使用该目录执行还原。")
                 self.var_arc.set(root)
 
         self.run(job, "正在展开并校验", done)
@@ -1112,7 +1115,8 @@ Microsoft Whiteboard 本地数据备份与迁移工具
    1. 不支持单块白板的导出或导入。应用未开放该接口，数据以整库为单位。
    2. 不支持多份存档合并。白板列表不存储于本地数据目录，合并后的对象不会被应用
       识别为独立白板；该功能已于 2.3.0 移除。
-   3. 不解析 .whiteboard 文件。该格式由网页版白板使用，桌面版不读取。
+   3. .whiteboard 文件仅用于结构分析与格式甄别，不导入应用。该格式由网页版白板使用，
+      桌面版不读取。
    4. 不将 SVG 转换为可编辑墨迹。可通过 svg 命令导出为高分辨率 PNG，
       再经应用内「插入 → 图片」使用。
 
