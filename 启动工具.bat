@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 chcp 65001 >nul
 cd /d "%~dp0"
 title MSWB 存档工具
@@ -30,10 +30,10 @@ if %errorlevel%==0 (
 )
 
 echo.
-echo   没找到 MSWB存档工具.exe，也没找到 Python。
+echo   未找到 MSWB存档工具.exe 或 Python 运行环境。
 echo.
-echo   正常情况：双击目录里的 MSWB存档工具.exe 即可，不需要 Python。
-echo   如果你只拿到了源码，就装一个 Python 3.8 以上版本，安装时勾选 "Add python.exe to PATH"。
+echo   常规使用：直接运行目录中的 MSWB存档工具.exe，无需安装 Python。
+echo   源码运行：安装 Python 3.8 或更高版本，安装时勾选 "Add python.exe to PATH"。
 echo   下载：https://www.python.org/downloads/windows/
 echo.
 pause
