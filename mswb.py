@@ -53,9 +53,10 @@ import tempfile
 import time
 import zipfile
 from collections import Counter, OrderedDict
+from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.3.5"
+VERSION = "2.3.6"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -102,6 +103,12 @@ def sha256_file(path, bufsize=1 << 20):
 
 def rel_posix(path, root):
     return os.path.relpath(path, root).replace("\\", "/")
+
+
+def media_export_name(stem, bid, kind):
+    """媒体导出文件名：blob id 仅保留安全字符，避免把文件写到目标目录之外。"""
+    tag = re.sub(r"[^0-9A-Za-z_.-]", "_", str(bid or "blob"))[:8].strip(".") or "blob"
+    return "%s-%s.%s" % (os.path.basename(str(stem)), tag, kind)
 
 
 def default_out_dir():
@@ -551,7 +558,12 @@ def iter_journal(path):
 def read_leveldb(dbdir, with_seq=False):
     """读取整个库，返回 {user_key: value}（按 seq 取最新，跳过删除标记）。"""
     best = {}
+    mst = manifest_state(dbdir)
     files = sorted(f for f in os.listdir(dbdir) if f.lower().endswith((".ldb", ".sst")))
+    if mst and mst.get("file_edits") and mst.get("clean"):
+        # 只读 MANIFEST 里仍然有效的表文件：磁盘上残留的过期/未入清单的 .ldb 不参与读取
+        live = mst.get("live_files") or set()
+        files = [f for f in files if _file_no(f) in live]
     for name in files:
         p = os.path.join(dbdir, name)
         try:
@@ -564,7 +576,6 @@ def read_leveldb(dbdir, with_seq=False):
                     best[uk] = (seq, typ, v)
         except Exception:
             continue
-    mst = manifest_state(dbdir)
     log_min = mst["log_number"] if mst else None
     prev = mst["prev_log_number"] if mst else 0
     for name in sorted(f for f in os.listdir(dbdir) if f.lower().endswith(".log")):
@@ -728,10 +739,10 @@ def manifest_state(dbdir):
     path = os.path.join(dbdir, cur)
     if not os.path.isfile(path):
         return None
-    recs, _clean = _log_read(path)
+    recs, clean = _log_read(path)
     st = {"manifest": cur, "comparator": None, "log_number": 0,
           "prev_log_number": 0, "next_file_number": 2, "last_sequence": 0,
-          "files": 0}
+          "files": 0, "live_files": set(), "file_edits": 0, "clean": clean}
     for p in recs:
         i = 0
         while i < len(p):
@@ -753,14 +764,17 @@ def manifest_state(dbdir):
                     _k, i = _read_slice(p, i)
                 elif tag == 6:                        # deleted file
                     _lvl, i = _varint(p, i)
-                    _n, i = _varint(p, i)
+                    num, i = _varint(p, i)
+                    st["live_files"].discard(num)
                 elif tag == 7:                        # new file
                     _lvl, i = _varint(p, i)
-                    _n, i = _varint(p, i)
+                    num, i = _varint(p, i)
                     _sz, i = _varint(p, i)
                     _a, i = _read_slice(p, i)
                     _b, i = _read_slice(p, i)
                     st["files"] += 1
+                    st["file_edits"] += 1
+                    st["live_files"].add(num)
                 else:
                     break
             except Exception:  # noqa: BLE001
@@ -1093,20 +1107,31 @@ class Whiteboard(object):
         self.path = path
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             self.data = json.load(f)
-        if not isinstance(self.data, dict) or "trees" not in self.data:
+        if not isinstance(self.data, dict) or not isinstance(self.data.get("trees"), list):
             raise ValueError("不是微软 .whiteboard（缺少 trees 字段）")
         self.summary = None
         self.blobs = {}
         self._decode()
 
     def _decode(self):
-        for b in self.data.get("blobs", []):
+        blobs = self.data.get("blobs")
+        if not isinstance(blobs, list):
+            blobs = []
+        for b in blobs:
+            if not isinstance(b, dict):
+                continue
             try:
-                raw = base64.b64decode(b["content"]) if b.get("encoding") == "base64" \
-                    else b.get("content", "").encode()
+                if b.get("encoding") == "base64":
+                    raw = base64.b64decode(b.get("content") or "")
+                else:
+                    c = b.get("content")
+                    raw = c.encode() if isinstance(c, str) else b""
             except Exception:
                 continue
-            self.blobs[b.get("id", "?")] = raw
+            bid = b.get("id", "?")
+            if not isinstance(bid, str):
+                bid = str(bid)
+            self.blobs[bid] = raw
             try:
                 j = json.loads(raw)
             except Exception:
@@ -1114,11 +1139,20 @@ class Whiteboard(object):
             if isinstance(j, dict) and "currentTree" in j:
                 self.summary = j
 
+    @staticmethod
+    def _traits(node):
+        t = node.get("traits")
+        return t if isinstance(t, dict) else {}
+
     # --- 结构 ---
     def entries(self):
         out = []
-        for t in self.data.get("trees", []):
-            out.extend(t.get("entries", []))
+        for t in self.data.get("trees") or []:
+            if not isinstance(t, dict):
+                continue
+            ents = t.get("entries")
+            if isinstance(ents, list):
+                out.extend(e for e in ents if isinstance(e, dict))
         return out
 
     def root(self):
@@ -1131,7 +1165,7 @@ class Whiteboard(object):
         if not isinstance(node, dict):
             return
         yield depth, parent, node
-        for label, children in (node.get("traits") or {}).items():
+        for label, children in self._traits(node).items():
             if isinstance(children, list):
                 for c in children:
                     if isinstance(c, dict):
@@ -1143,16 +1177,20 @@ class Whiteboard(object):
         total = 0
         for depth, parent, n in self.iter_nodes():
             total += 1
-            traits = tuple(sorted((n.get("traits") or {}).keys()))
-            c[(n.get("definition"), traits)] += 1
+            traits = tuple(sorted(self._traits(n).keys()))
+            defn = n.get("definition")
+            c[(defn if isinstance(defn, str) else None, traits)] += 1
         return total, c
 
     def canvas_items(self):
         """返回 Board 根节点下 boardItems 里的一级对象。"""
         root = self.root()
         for _depth, _p, n in self.iter_nodes(root):
-            if (n.get("definition") or "").lower() == "4607a883-8309-4839-9a83-875ccaca7e8d":
-                items = (n.get("traits") or {}).get("boardItems") or []
+            defn = n.get("definition")
+            if isinstance(defn, str) and defn.lower() == "4607a883-8309-4839-9a83-875ccaca7e8d":
+                items = self._traits(n).get("boardItems")
+                if not isinstance(items, list):
+                    return []
                 return [x for x in items if isinstance(x, dict)]
         return []
 
@@ -1196,16 +1234,19 @@ class Whiteboard(object):
     def summary_info(self):
         total, types = self.stats()
         items = self.canvas_items()
+        blobs = self.data.get("blobs")
+        ops = self.data.get("ops")
+        edits = (self.summary or {}).get("edits")
         return {
             "path": os.path.abspath(self.path),
             "size": os.path.getsize(self.path),
             "container_id": self.data.get("id"),
-            "trees": len(self.data.get("trees", [])),
+            "trees": len(self.data.get("trees") or []),
             "entries": len(self.entries()),
-            "blobs": len(self.data.get("blobs", [])),
-            "ops": len(self.data.get("ops", [])),
+            "blobs": len(blobs) if isinstance(blobs, list) else 0,
+            "ops": len(ops) if isinstance(ops, list) else 0,
             "tree_version": (self.summary or {}).get("version"),
-            "edits": len((self.summary or {}).get("edits", [])),
+            "edits": len(edits) if isinstance(edits, list) else 0,
             "nodes": total,
             "canvas_items": len(items),
             "types": [{"uuid": k[0], "name": type_label(k[0]), "traits": list(k[1]), "count": v}
@@ -1291,35 +1332,56 @@ def find_browser():
 
 
 def svg_to_png(svg_path, png_path, width=1600, height=1200, timeout=90):
-    """用本机 Edge/Chrome 无头模式把 SVG 渲染成 PNG（无需第三方库）。"""
+    """用本机 Edge/Chrome 无头模式把 SVG 渲染成 PNG（无需第三方库）。
+
+    先渲染到同目录临时文件，确认结果有效后再替换目标文件；失败时不会误把旧图当作渲染结果。
+    """
     exe = find_browser()
     if not exe:
         return False, "未找到 Edge/Chrome，无法渲染 PNG"
     svg_path = os.path.abspath(svg_path)
+    if not os.path.isfile(svg_path):
+        return False, "找不到 SVG 文件：%s" % svg_path
     png_path = os.path.abspath(png_path)
+    out_dir = os.path.dirname(png_path) or "."
+    ensure_dir(out_dir)
     html = ('<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#fff}'
             'img{width:100vw;height:100vh;object-fit:contain}</style></head>'
-            '<body><img src="%s"></body></html>' % os.path.basename(svg_path))
+            '<body><img src="%s"></body></html>' % quote(os.path.basename(svg_path)))
     hp = svg_path + ".preview.html"
-    with open(hp, "w", encoding="utf-8") as f:
-        f.write(html)
-    cmd = [exe, "--headless=new", "--disable-gpu", "--hide-scrollbars",
-           "--virtual-time-budget=10000",
-           "--window-size=%d,%d" % (width, height),
-           "--screenshot=" + png_path,
-           "file:///" + hp.replace("\\", "/")]
+    fd, tmp_png = tempfile.mkstemp(prefix=".mswb_render_", suffix=".png", dir=out_dir)
+    os.close(fd)
     try:
-        subprocess.run(cmd, capture_output=True, timeout=timeout)
-    except Exception as e:
-        return False, "渲染失败：%s" % e
-    finally:
+        with open(hp, "w", encoding="utf-8") as f:
+            f.write(html)
         try:
-            os.remove(hp)
+            os.remove(tmp_png)          # 让浏览器自己创建输出文件
         except OSError:
             pass
-    if os.path.isfile(png_path) and os.path.getsize(png_path) > 2048:
+        url = "file:///" + quote(hp.replace("\\", "/"), safe="/:")
+        cmd = [exe, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+               "--virtual-time-budget=10000",
+               "--window-size=%d,%d" % (width, height),
+               "--screenshot=" + tmp_png,
+               url]
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=timeout)
+        except Exception as e:  # noqa: BLE001
+            return False, "渲染失败：%s" % e
+        if not (os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 2048):
+            return False, "渲染结果为空（SVG 可能没有可见内容）"
+        try:
+            os.replace(tmp_png, png_path)
+        except OSError as e:
+            return False, "无法写入 PNG（%s）" % e
         return True, png_path
-    return False, "渲染结果为空（SVG 可能没有可见内容）"
+    finally:
+        for p in (hp, tmp_png):
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
 
 
 # =============================================================================
@@ -1345,9 +1407,13 @@ VERDICT_TEXT = {
 
 def classify_board_file(path):
     """甄别一个 .whiteboard：返回结构证据 + 判定。"""
+    try:
+        fsize = os.path.getsize(path)
+    except OSError:
+        fsize = 0
     res = {
         "path": os.path.abspath(path),
-        "size": os.path.getsize(path),
+        "size": fsize,
         "verdict": "corrupt",
         "verdict_text": "",
         "evidence": [],
@@ -1404,11 +1470,14 @@ def classify_board_file(path):
     res["container_id"] = d.get("id")
     ents = wb.entries()
     res["entries"] = len(ents)
-    paths = [e.get("path", "") for e in ents]
+    paths = [str(e.get("path") or "") for e in ents]
     res["paths"] = paths
     ev.append("容器 id：%s" % (d.get("id") or "（缺）"))
+    _trees, _blobs, _ops = d.get("trees"), d.get("blobs"), d.get("ops")
     ev.append("trees/entries/blobs/ops：%d / %d / %d / %d"
-              % (len(d.get("trees") or []), len(ents), len(d.get("blobs") or []), len(d.get("ops") or [])))
+              % (len(_trees) if isinstance(_trees, list) else 0, len(ents),
+                 len(_blobs) if isinstance(_blobs, list) else 0,
+                 len(_ops) if isinstance(_ops, list) else 0))
 
     res["has_protocol"] = any(p == ".protocol/attributes" for p in paths)
     res["has_component"] = any(p.endswith("/.component") for p in paths)
@@ -1424,10 +1493,12 @@ def classify_board_file(path):
     if isinstance(snap, dict):
         res["snapshot"] = True
         res["snapshot_version"] = snap.get("version")
-        ct = snap.get("currentTree") or {}
+        ct = snap.get("currentTree")
+        ct_def = ct.get("definition") if isinstance(ct, dict) else None
+        edits = snap.get("edits")
         ev.append("SharedTree 快照：version=%s，根 definition=%s，edits=%d"
-                  % (snap.get("version"), str(ct.get("definition"))[:36],
-                     len(snap.get("edits") or [])))
+                  % (snap.get("version"), str(ct_def)[:36],
+                     len(edits) if isinstance(edits, list) else 0))
     else:
         ev.append("没有可解出的 SharedTree 快照（header blob 不存在或不是快照 JSON）")
 
@@ -1641,13 +1712,48 @@ def backup_readme(index):
     return "\n".join(lines) + "\n"
 
 
+def _safe_member_path(root, rel):
+    """把压缩包/清单里的相对路径解析到 root 之下；绝对路径、盘符或越界（..）返回 None。"""
+    rel = str(rel or "").replace("\\", "/")
+    if not rel or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+        return None
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." or ":" in p for p in parts):
+        return None
+    root_abs = os.path.abspath(root)
+    dest = os.path.abspath(os.path.join(root_abs, *parts))
+    try:
+        if os.path.commonpath([root_abs, dest]) != root_abs:
+            return None
+    except ValueError:
+        return None
+    return dest
+
+
+def _safe_extract_zip(z, dest):
+    """逐成员解包 zip：拒绝绝对路径与 ../ 越界（zip slip）；只写成普通文件，不创建符号链接。"""
+    root = os.path.abspath(dest)
+    ensure_dir(root)
+    for info in z.infolist():
+        name = info.filename
+        target = _safe_member_path(root, name.rstrip("/\\"))
+        if target is None:
+            raise ValueError("压缩包内含非法路径：%s" % name)
+        if info.is_dir() or name.endswith(("/", "\\")):
+            ensure_dir(target)
+            continue
+        ensure_dir(os.path.dirname(target))
+        with z.open(info) as src, open(target, "wb") as out:
+            shutil.copyfileobj(src, out)
+
+
 def load_archive(arc):
     """打开备份：目录或 zip。返回 (内容根目录, 临时目录或 None)。"""
     if os.path.isfile(arc) and arc.lower().endswith((".zip", ".mswbpack")):
         tmp = tempfile.mkdtemp(prefix="mswb_arc_")
         try:
             with zipfile.ZipFile(arc) as z:
-                z.extractall(tmp)
+                _safe_extract_zip(z, tmp)
         except Exception as e:  # noqa: BLE001
             shutil.rmtree(tmp, ignore_errors=True)
             raise ValueError("无法读取压缩包 %s（%s）" % (os.path.basename(arc), e)) from None
@@ -1675,25 +1781,50 @@ def cleanup_archive(tmp):
 def do_verify(arc):
     root, tmp = load_archive(arc)
     try:
-        with open(os.path.join(root, MANIFEST_NAME), encoding="utf-8") as f:
-            m = json.load(f)
-        entries = m.get("entries", [])
+        try:
+            with open(os.path.join(root, MANIFEST_NAME), encoding="utf-8") as f:
+                m = json.load(f)
+        except (OSError, ValueError) as e:
+            raise ValueError("存档清单 manifest.json 无法读取或已损坏（%s）" % e) from None
+        entries = m.get("entries") or []
         ok = bad = missing = 0
         problems = []
         total = 0
         for e in entries:
-            p = os.path.join(root, e["rel"].replace("/", os.sep))
-            total += e.get("size", 0)
+            if not isinstance(e, dict):
+                bad += 1
+                problems.append(("条目无效", str(e)[:60]))
+                continue
+            rel = e.get("rel")
+            p = _safe_member_path(root, rel)
+            sz = e.get("size", 0)
+            if isinstance(sz, int):
+                total += sz
+            if p is None:
+                bad += 1
+                problems.append(("路径非法", str(rel)))
+                continue
             if not os.path.isfile(p):
                 missing += 1
-                problems.append(("缺失", e["rel"]))
+                problems.append(("缺失", rel))
                 continue
             d = sha256_file(p)
-            if d == e["sha256"]:
+            if d == e.get("sha256"):
                 ok += 1
             else:
                 bad += 1
-                problems.append(("校验不符", e["rel"]))
+                problems.append(("校验不符", rel))
+        ip = os.path.join(root, INDEX_NAME)
+        if not os.path.isfile(ip):
+            problems.append(("缺少索引", INDEX_NAME))
+        else:
+            try:
+                with open(ip, encoding="utf-8") as f:
+                    idx = json.load(f)
+                if not isinstance(idx, dict):
+                    raise ValueError("不是 JSON 对象")
+            except Exception as e:  # noqa: BLE001
+                problems.append(("索引损坏", "%s（%s）" % (INDEX_NAME, e)))
         return {"root": os.path.abspath(arc), "entries": len(entries), "ok": ok, "bad": bad,
                 "missing": missing, "bytes": total, "problems": problems,
                 "created": m.get("created")}
@@ -1728,7 +1859,7 @@ def _store_mtime(p):
 
 
 def _looks_like_store(p):
-    """目录像不像一个 LevelDB 本地库（有 ldb/log 或 LOCK）。"""
+    """目录像不像一个 LevelDB 本地库（有 CURRENT / MANIFEST / ldb / log / sst 之一；仅 LOCK 不算）。"""
     if not os.path.isdir(p):
         return False
     try:
@@ -1752,10 +1883,18 @@ def resolve_store_name(base_dir, archived, log=None, forced=None, preferred=None
     SURFACE-159.50）。名字对不上，恢复出来的目录会被应用忽略。
     """
     if forced:
+        if (not isinstance(forced, str) or any(ch in forced for ch in "/\\:")
+                or forced in (".", "..")):
+            raise RuntimeError("指定的库名非法：%r（只能是 LocalState 下的单级目录名）" % (forced,))
         if log:
             log("按指定库名恢复：%s" % forced)
         return forced
     if not os.path.isdir(base_dir):
+        if preferred:
+            if log:
+                log("目标包尚无 LocalState 目录，沿用另一包的库名 %s（存档中为 %s）"
+                    % (preferred, archived))
+            return preferred
         return archived
     cands = []
     try:
@@ -2112,9 +2251,11 @@ def create_rollback_point(target=None, progress=None):
                 raise RuntimeError("还原点不完整（%d/%d 个文件）" % (got, want))
         except BaseException as e:  # noqa: BLE001
             shutil.rmtree(dst, ignore_errors=True)
+            for _m in made:                # 本次已为其它包建好的还原点也一并清除，避免只剩半个还原点组
+                shutil.rmtree(_m["path"], ignore_errors=True)
             if isinstance(e, RuntimeError):
                 raise
-            raise RuntimeError("创建还原点失败（%s：%s），已清理未完成的目录；原库未被修改"
+            raise RuntimeError("创建还原点失败（%s：%s），已清理本次未完成的目录；原库未被修改"
                                % (type(e).__name__, e)) from None
         log("还原点 %s（%d 个文件，%s）"
             % (os.path.basename(dst), got, human_size(need)))
@@ -2126,8 +2267,15 @@ def create_rollback_point(target=None, progress=None):
 
 
 def _restore_from(root, target, yes, force, log, as_name=None):
-    with open(os.path.join(root, INDEX_NAME), encoding="utf-8") as f:
-        index = json.load(f)
+    try:
+        with open(os.path.join(root, INDEX_NAME), encoding="utf-8") as f:
+            index = json.load(f)
+    except OSError as e:
+        raise RuntimeError("存档缺少 index.json 或无法读取（%s），已中止；本机数据未被修改" % e) from None
+    except ValueError as e:
+        raise RuntimeError("存档的 index.json 无法解析（%s），已中止；本机数据未被修改" % e) from None
+    if not isinstance(index, dict):
+        raise RuntimeError("存档的 index.json 格式不正确，已中止；本机数据未被修改")
     stores = index.get("stores") or []
     if not stores:
         raise ValueError("这个备份里没有本地库（只有白板文件），无需恢复")
@@ -2139,7 +2287,8 @@ def _restore_from(root, target, yes, force, log, as_name=None):
     if os.path.isfile(mpath):
         try:
             with open(mpath, encoding="utf-8") as f:
-                entries = json.load(f).get("entries") or []
+                mj = json.load(f)
+            entries = (mj.get("entries") or []) if isinstance(mj, dict) else []
         except (OSError, ValueError):
             entries = []
 
@@ -2176,9 +2325,13 @@ def _restore_from(root, target, yes, force, log, as_name=None):
     #   3) 所有目标库都未被白板应用占用。
     resolved = []
     for s in stores:
+        if not isinstance(s, dict):
+            raise RuntimeError("存档索引损坏：stores 条目格式无效，已中止；本机数据未被修改")
         pkg, sname = s.get("package"), s.get("name")
-        if not pkg or not sname:
-            raise RuntimeError("存档索引损坏：stores 条目缺少 package/name，已中止；本机数据未被修改")
+        if (not pkg or not sname
+                or any(ch in str(pkg) + str(sname) for ch in "/\\:")
+                or pkg in (".", "..") or sname in (".", "..")):
+            raise RuntimeError("存档索引损坏：stores 条目缺少 package/name 或名称非法，已中止；本机数据未被修改")
         src_base = os.path.join(root, "store", pkg, sname)
         if not os.path.isdir(src_base):
             raise RuntimeError("存档不完整：缺少本地库目录 store/%s/%s，已中止；本机数据未被修改"
@@ -2186,12 +2339,17 @@ def _restore_from(root, target, yes, force, log, as_name=None):
         prefix = "store/%s/%s/" % (pkg, sname)
         want = {}
         for e in entries:
+            if not isinstance(e, dict):
+                continue
             rel = e.get("rel") or ""
-            if e.get("kind") != "store" or not rel.startswith(prefix):
+            if e.get("kind") != "store" or not isinstance(rel, str) or not rel.startswith(prefix):
                 continue
             sub_rel = rel[len(prefix):]
             if not sub_rel or os.path.basename(sub_rel).upper() == "LOCK":
                 continue
+            if (sub_rel.startswith("/") or "\\" in sub_rel or ":" in sub_rel
+                    or any(part in ("", ".", "..") for part in sub_rel.split("/"))):
+                raise RuntimeError("存档清单包含非法路径：%s，已中止；本机数据未被修改" % rel)
             want[sub_rel] = e.get("sha256")
         if not want:
             raise RuntimeError("存档不完整：清单中没有 store/%s/%s 的文件记录，已中止；本机数据未被修改"
@@ -2286,7 +2444,8 @@ def _restore_from(root, target, yes, force, log, as_name=None):
         prefix = "store/%s/%s/" % (s["package"], s["name"])
         want = {e["rel"][len(prefix):]: e.get("sha256")
                 for e in entries
-                if e.get("kind") == "store" and e.get("rel", "").startswith(prefix)
+                if isinstance(e, dict) and e.get("kind") == "store"
+                and isinstance(e.get("rel"), str) and e.get("rel", "").startswith(prefix)
                 and os.path.basename(e.get("rel", "")).upper() != "LOCK"}
         bad = []
         for rel, want_sha in want.items():
@@ -2400,7 +2559,8 @@ def do_dump(store_dir, out_dir=None, progress=None, extract_assets=True,
                 "size": len(v),
                 "sha256": hashlib.sha256(v).hexdigest()[:16],
                 "value_b64": base64.b64encode(v).decode() if len(v) <= 4096 else None,
-                "value_preview": None if len(v) > 4096 else None,
+                "value_preview": (v[:64].hex() + ("..." if len(v) > 64 else ""))
+                                 if len(v) > 4096 else None,
             }, ensure_ascii=False) + "\n")
 
     # 2) 资产
@@ -2697,7 +2857,7 @@ def cmd_export(args):
             f.write("\n".join(txts))
         print("已导出 %s（%d 条字符串）" % (tp, len(txts)))
     for bid, kind, raw in wb.media():
-        mp = os.path.join(out, "%s-%s.%s" % (stem, bid[:8], kind))
+        mp = os.path.join(out, media_export_name(stem, bid, kind))
         with open(mp, "wb") as f:
             f.write(raw)
         print("已导出 %s" % mp)
@@ -2736,7 +2896,7 @@ def render_report(info, wb):
 def cmd_build(args):
     with open(args.ir, encoding="utf-8") as f:
         ir = json.load(f)
-    if ir.get("format") != "mswb-ir/1" or "container" not in ir:
+    if ir.get("format") != "mswb-ir/1" or not isinstance(ir.get("container"), dict):
         raise ValueError("不是本工具导出的 .board.json")
     data = json.dumps(ir["container"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     with open(args.out, "wb") as f:
@@ -2837,7 +2997,7 @@ def do_unpack(pack_path, out_dir=None, progress=None):
     try:
         try:
             with zipfile.ZipFile(pack_path) as z:
-                z.extractall(dest)
+                _safe_extract_zip(z, dest)
         except Exception as e:  # noqa: BLE001
             raise RuntimeError("迁移包无法读取或已损坏（%s：%s）" % (type(e).__name__, e)) from None
         root = dest
@@ -2853,7 +3013,7 @@ def do_unpack(pack_path, out_dir=None, progress=None):
             root = found
         v = do_verify(root)
         log("校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
-        if v["bad"] or v["missing"]:
+        if v["bad"] or v["missing"] or v["problems"]:
             for kind, rel in v["problems"][:5]:
                 log("  ! %s：%s" % (kind, rel))
             shutil.rmtree(dest, ignore_errors=True)
