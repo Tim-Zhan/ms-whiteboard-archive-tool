@@ -2,7 +2,7 @@
 
 Step-by-step guide for backing up, restoring and migrating Microsoft Whiteboard (Windows desktop) local data.
 
-Applies to: v2.5.1 | [简体中文](USAGE.md) | [Back to README](../README.en.md) | Downloads: [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
+Applies to: v2.5.2 | [简体中文](USAGE.md) | [Back to README](../README.en.md) | Downloads: [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
 
 > This guide mirrors the in-app "Guide" tab. Switch 简体中文 / English at the top right of the app window.
 
@@ -153,9 +153,10 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ### Enable and configure
 1. On the Overview tab click "Auto Backup Settings…" (or pick this scenario in the Guide tab and click the button at the bottom).
 2. Tick "Enable scheduled auto backup (Windows Task Scheduler)".
-3. Choose the frequency:
-   · Daily: a fixed time (HH:MM, 24-hour clock), e.g. 12:00;
-   · Every N hours: N from 1 to 23.
+3. Choose the interval (days, weeks or months) and the run time (HH:MM, 24-hour clock):
+   · Daily: every N days, N from 1 to 365 (1 = every day), e.g. every 1 day at 12:00;
+   · Weekly: every N weeks on a weekday, N from 1 to 52, e.g. every 1 week on Monday at 09:00;
+   · Monthly: every N months on a day of month, N from 1 to 12 and day 1–28 (so it exists in every month), e.g. every 1 month on day 1 at 12:00.
 4. Set "Max archives to keep": default 10; 0 means unlimited.
 5. Click "Save & Apply". The tool registers a Windows scheduled task named MSWB-ArchiveTool-AutoBackup; the status shows "Registered" once active.
 
