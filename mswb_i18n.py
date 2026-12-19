@@ -265,7 +265,8 @@ STRINGS = {
         "bak.dlg.msg": "存档已创建：\n\n{arc}\n\n{files} 个文件，{size}\n"
                        "校验结果：完好 {ok}，不符 {bad}，缺失 {missing}{extra}\n\n{verdict}",
         "bak.dlg.verdict_ok": "存档校验通过，可以使用。",
-        "bak.dlg.verdict_bad": "存档校验未通过，请勿使用，并将上述信息提交至项目 issue。",
+        "bak.dlg.verdict_bad": "存档校验未通过，请勿使用这份存档。请重新「保存存档」；"
+                               "如仍失败，可将上述信息反馈到项目的 Issues 页面。",
         "bak.dlg.ask_open": "{msg}\n\n是否打开存档目录？",
 
         # ② 还原存档
@@ -388,8 +389,8 @@ STRINGS = {
 
         # 高级 · 本地库
         "adv.store.head": "解析白板应用的本地库（只读）",
-        "adv.store.hint": "本地库为 LevelDB：键值记录及一批图片文件。解析器为自行实现，"
-                          "不依赖 Microsoft DLL，且不修改原库。",
+        "adv.store.hint": "本地库为 LevelDB：键值记录及一批图片文件。本页只读解析，"
+                          "不依赖微软组件，也不会修改原库。",
         "adv.store.label.dir": "库目录：",
         "adv.store.btn.refresh": "刷新",
         "adv.store.btn.browse": "浏览…",
@@ -435,7 +436,7 @@ STRINGS = {
         "adv.file.rebuild.title": "重建完成",
         "adv.file.rebuild.msg": "{out}\n\n往返一致性：{state}",
         "adv.file.rebuild.ok": "通过（内容零丢失）",
-        "adv.file.rebuild.bad": "不一致，请提交反馈",
+        "adv.file.rebuild.bad": "不一致（可将上述信息反馈到项目的 Issues 页面）",
         "adv.file.rebuild.run": "正在重建",
 
         # 高级 · 迁移包
@@ -688,8 +689,9 @@ STRINGS = {
         "bak.dlg.msg": "Archive created:\n\n{arc}\n\n{files} files, {size}\n"
                        "Verification: OK {ok}, mismatch {bad}, missing {missing}{extra}\n\n{verdict}",
         "bak.dlg.verdict_ok": "Archive verification passed. It is ready to use.",
-        "bak.dlg.verdict_bad": "Archive verification failed. Do not use it; "
-                               "please report the details above as a project issue.",
+        "bak.dlg.verdict_bad": "Archive verification failed. Do not use this archive. "
+                               "Run \"Save Archive\" again; if it still fails, report the "
+                               "details above on the project's Issues page.",
         "bak.dlg.ask_open": "{msg}\n\nOpen the archive folder?",
 
         # ② Restore Archive
@@ -819,8 +821,8 @@ STRINGS = {
         # Advanced · Local Store
         "adv.store.head": "Inspect the Whiteboard local store (read-only)",
         "adv.store.hint": "The local store is a LevelDB database: key-value records plus image files. "
-                          "The parser is self-implemented, does not depend on Microsoft DLLs and never "
-                          "modifies the store.",
+                          "This tab only reads the store; it does not depend on Microsoft "
+                          "components and never modifies the store.",
         "adv.store.label.dir": "Store folder:",
         "adv.store.btn.refresh": "Refresh",
         "adv.store.btn.browse": "Browse…",
@@ -870,7 +872,7 @@ STRINGS = {
         "adv.file.rebuild.title": "Rebuild Complete",
         "adv.file.rebuild.msg": "{out}\n\nRound-trip consistency: {state}",
         "adv.file.rebuild.ok": "passed (no content lost)",
-        "adv.file.rebuild.bad": "mismatch — please report it",
+        "adv.file.rebuild.bad": "mismatch (report the details on the project's Issues page)",
         "adv.file.rebuild.run": "Rebuilding",
 
         # Advanced · Migration Pack
@@ -1205,8 +1207,8 @@ Microsoft Whiteboard 本地数据备份与迁移工具
    .zclboard 为另一款白板应用（本工具作者开发，支持 SVG 可编辑回环）的存档格式，
    与本工具无关，不读取、不备份、不转换。
 
-九、命令行
-   图形界面功能均可通过命令行完成：
+九、命令行（可选）
+   图形界面的功能也可通过命令行完成，适合批量或定时使用：
      mswb scan | backup | verify | restore | rollback | mark | pack | unpack |
           dump | info | export | build | check | svg | selftest | doctor
 """,
@@ -1269,8 +1271,8 @@ Local data backup and migration tool for Microsoft Whiteboard
    supports an editable SVG round-trip). It is unrelated to this tool and is never read, backed
    up or converted.
 
-9. Command line
-   Every GUI feature has a command-line equivalent:
+9. Command line (optional)
+   Every GUI feature is also available from the command line, handy for batch or scheduled use:
      mswb scan | backup | verify | restore | rollback | mark | pack | unpack |
           dump | info | export | build | check | svg | selftest | doctor
 """,
@@ -1344,7 +1346,7 @@ GUIDE = {
 ## 结果说明
 · 存档位置：文档\MSWB-存档\MSWB-Backup-年月日-时分秒\（同名 .zip 为压缩副本）。
 · 存档记录每个文件的大小、修改时间与 SHA-256；之后可在「高级 · 备份恢复」页选择存档点「校验」，或运行命令行 mswb.py verify。
-· 校验不符或缺失：说明存档没有完整写出（磁盘已满、被安全软件拦截或源文件异常）。不要使用这份存档，请清理磁盘后重新「保存存档」，并把提示信息提交到项目 issue。
+· 校验不符或缺失：说明存档没有完整写出（磁盘已满、被安全软件拦截或源文件异常）。不要使用这份存档，请清理磁盘后重新「保存存档」；如仍失败，可将提示信息反馈到项目的 Issues 页面。
 
 ## 注意
 · 保存存档只读取数据，不修改本机内容，应用运行时也可以执行；但为获得一致的数据快照，仍建议先完全退出应用。
@@ -1437,8 +1439,8 @@ GUIDE = {
 ## 注意
 · 关闭「启用定时自动备份」并保存，会移除对应的计划任务，但不会删除已有存档。
 · 手动「① 保存存档」同样受保留数量限制：若不想旧存档被清理，可把数量设为 0 或调大。
-· 移动了程序位置（exe 或源码目录）后，请重新打开设置点一次「保存并应用」，让计划任务指向新路径。
-· 命令行等价：py mswb.py autobackup（按设置备份一次并清理旧存档），或 py mswb.py backup --keep 5。""",
+· 移动了程序所在文件夹后，请重新打开设置点一次「保存并应用」，让计划任务指向新路径。
+· 也可用命令行完成同样的操作：py mswb.py autobackup（按设置备份一次并清理旧存档），或 py mswb.py backup --keep 5。""",
         },
         "pack": {
             "title": "导出迁移包（源设备）",
@@ -1579,12 +1581,12 @@ Microsoft Whiteboard 的本地数据是通用对象库，不保存"白板列表"
 ## .zclboard 是什么？为什么没有备份？
 它是另一款白板应用的存档格式，与本工具处理的 Microsoft Whiteboard 无关；扫描时只统计跳过数量。
 
-## 命令行怎么用？
-所有功能都有命令行等价命令，例如：
+## 怎么用命令行操作？
+图形界面的功能也都可以通过命令行完成，适合批量或定时使用，例如：
 $ py mswb.py backup
 $ py mswb.py verify "D:\存档目录"
 $ py mswb.py pack "D:\存档目录" -o D:\wb.mswbpack
-完整列表见 README 的"命令行参考"一节，或运行 py mswb.py --help。""",
+完整命令列表见 README 的「命令行参考」一节，或运行 py mswb.py --help。""",
         },
         "limits": {
             "title": "功能边界与安全说明",
@@ -1655,7 +1657,7 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ## Reading the result
 · Archive location: Documents\MSWB-存档\MSWB-Backup-YYYYMMDD-HHMMSS\ (the same-named .zip is the compressed copy).
 · The archive records size, modified time and SHA-256 for every file. Verify it later on the Advanced · Backup & Restore tab, or with the CLI: mswb.py verify.
-· Mismatch or missing files mean the archive was not written completely (disk full, security software blocking, or an unreadable source file). Do not use that archive: free some disk space, run "Save Archive" again, and report the message as a project issue.
+· Mismatch or missing files mean the archive was not written completely (disk full, security software blocking, or an unreadable source file). Do not use that archive: free some disk space, run "Save Archive" again; if it still fails, report the message on the project's Issues page.
 
 ## Notes
 · Saving only reads data and never modifies anything, so it also works while the app is running; for a consistent snapshot, exiting the app first is still recommended.
@@ -1748,8 +1750,8 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ## Notes
 · Turning off "Enable scheduled auto backup" and saving removes the scheduled task but keeps existing archives.
 · Manual "① Save Archive" is also subject to the retention limit; set it to 0 or a larger number if you want to keep older archives.
-· If you move the program (exe or source folder), open the settings and click "Save & Apply" again so the scheduled task points to the new path.
-· Command-line equivalents: py mswb.py autobackup (uses the settings to back up once and prune), or py mswb.py backup --keep 5.""",
+· If you move the program folder, open the settings and click "Save & Apply" again so the scheduled task points to the new path.
+· The same can be done from the command line: py mswb.py autobackup (uses the settings to back up once and prune), or py mswb.py backup --keep 5.""",
         },
         "pack": {
             "title": "Export Migration Pack (Source PC)",
@@ -1891,7 +1893,7 @@ No. It never connects to the network, has no telemetry, and only reads/writes lo
 It belongs to a different whiteboard app and is unrelated to Microsoft Whiteboard. Scanning only counts how many files were skipped.
 
 ## How do I use the command line?
-Every feature has a CLI equivalent, for example:
+Every GUI feature is also available from the command line, which is handy for batch or scheduled use, for example:
 $ py mswb.py backup
 $ py mswb.py verify "D:\archive-folder"
 $ py mswb.py pack "D:\archive-folder" -o D:\wb.mswbpack
