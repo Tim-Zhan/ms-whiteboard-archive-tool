@@ -58,7 +58,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -139,9 +139,24 @@ def settings_path():
     return os.path.join(base, SETTINGS_DIR_NAME, SETTINGS_FILE_NAME)
 
 
+WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+
+
 def default_settings():
     return {"auto_enabled": False, "schedule_mode": "daily", "schedule_time": "12:00",
-            "interval_hours": 24, "keep_max": DEFAULT_KEEP, "last_auto": ""}
+            "interval_days": 1, "interval_weeks": 1, "interval_months": 1,
+            "weekday": "MON", "month_day": 1,
+            "keep_max": DEFAULT_KEEP, "last_auto": ""}
+
+
+def _int_in_range(v, lo, hi, default):
+    try:
+        n = int(v)
+        if lo <= n <= hi:
+            return n
+    except (TypeError, ValueError):
+        pass
+    return default
 
 
 def _sanitize_settings(d):
@@ -150,23 +165,24 @@ def _sanitize_settings(d):
         return out
     if isinstance(d.get("auto_enabled"), bool):
         out["auto_enabled"] = d["auto_enabled"]
-    if d.get("schedule_mode") in ("daily", "hourly"):
-        out["schedule_mode"] = d["schedule_mode"]
+    mode = d.get("schedule_mode")
+    if mode == "hourly":          # 旧版小时制已取消：迁移为每天一次
+        mode = "daily"
+    if mode in ("daily", "weekly", "monthly"):
+        out["schedule_mode"] = mode
     t = d.get("schedule_time")
     if isinstance(t, str) and re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
         out["schedule_time"] = t
-    try:
-        hrs = int(d.get("interval_hours"))
-        if 1 <= hrs <= 23:
-            out["interval_hours"] = hrs
-    except (TypeError, ValueError):
-        pass
-    try:
-        km = int(d.get("keep_max"))
-        if 0 <= km <= 999:
-            out["keep_max"] = km
-    except (TypeError, ValueError):
-        pass
+    out["interval_days"] = _int_in_range(d.get("interval_days"), 1, 365,
+                                         out["interval_days"])
+    out["interval_weeks"] = _int_in_range(d.get("interval_weeks"), 1, 52,
+                                          out["interval_weeks"])
+    out["interval_months"] = _int_in_range(d.get("interval_months"), 1, 12,
+                                           out["interval_months"])
+    if d.get("weekday") in WEEKDAYS:
+        out["weekday"] = d["weekday"]
+    out["month_day"] = _int_in_range(d.get("month_day"), 1, 28, out["month_day"])
+    out["keep_max"] = _int_in_range(d.get("keep_max"), 0, 999, out["keep_max"])
     if isinstance(d.get("last_auto"), str):
         out["last_auto"] = d["last_auto"]
     return out
@@ -196,6 +212,7 @@ def save_settings(patch=None):
         merged.update(patch)
     clean = _sanitize_settings(merged)
     out = dict(merged)
+    out.pop("interval_hours", None)          # 旧版小时制字段，迁移后移除
     for k, v in clean.items():
         out[k] = v
     p = settings_path()
