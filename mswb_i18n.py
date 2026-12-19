@@ -166,6 +166,7 @@ STRINGS = {
         "action.short.import": "④ 导入迁移包",
         "action.short.rollback": "⑤ 恢复历史版本",
         "action.short.mark": "⑥ 创建还原点",
+        "action.auto": "自动备份设置…",
 
         # 免责声明
         "disclaimer.title": "使用须知 / 免责声明",
@@ -474,6 +475,57 @@ STRINGS = {
                                   "可在「概览」页或「高级 · 备份恢复」页使用该目录执行还原。",
         "adv.conv.run.unpack": "正在展开并校验",
 
+        # 进度阶段（进度条文字）
+        "prog.stage.prepare": "准备中…",
+        "prog.stage.copy": "复制文件 {i}/{n}",
+        "prog.stage.zip": "压缩存档 {i}/{n}",
+        "prog.stage.unzip": "解压文件 {i}/{n}",
+        "prog.stage.verify": "校验文件 {i}/{n}",
+        "prog.stage.write": "写入文件 {i}/{n}",
+        "prog.stage.recheck": "复核文件 {i}/{n}",
+        "prog.stage.savepoint": "备份当前数据 {i}/{n}",
+        "prog.stage.pack": "打包文件 {i}/{n}",
+        "prog.stage.read": "读取本地库 {i}/{n}",
+        "prog.stage.dump": "导出数据 {i}/{n}",
+        "prog.stage.analyze": "分析白板文件…",
+        "prog.stage.check": "兼容性检查 {i}/{n}",
+        "prog.stage.done": "完成",
+        "prog.status": "{label} · {stage}（{pct}%）",
+        "prog.percent": "{pct}%",
+
+        # 自动备份与保留数量
+        "auto.row": "自动备份：{status}",
+        "auto.status.off": "已关闭",
+        "auto.status.daily": "每天 {time} 自动备份 · 最多保留 {keep} 份存档",
+        "auto.status.daily_unlimited": "每天 {time} 自动备份 · 存档数量不限",
+        "auto.status.hourly": "每 {hours} 小时自动备份 · 最多保留 {keep} 份存档",
+        "auto.status.hourly_unlimited": "每 {hours} 小时自动备份 · 存档数量不限",
+        "auto.status.task_missing": "（计划任务未注册）",
+        "auto.last": "最近自动备份：{when}",
+        "auto.last.never": "尚无",
+        "auto.btn.settings": "自动备份设置…",
+        "auto.dlg.title": "自动备份与存档保留",
+        "auto.dlg.enable": "启用定时自动备份（Windows 计划任务）",
+        "auto.dlg.mode": "执行频率",
+        "auto.dlg.mode.daily": "每天",
+        "auto.dlg.mode.hourly": "每隔",
+        "auto.dlg.at": "时间（HH:MM）",
+        "auto.dlg.hours": "小时（1–23）",
+        "auto.dlg.keep": "最多保留存档数（0 = 不限制）",
+        "auto.dlg.keep.hint": "每次备份（手动或自动）完成后，超出数量的最旧存档（目录与同名 zip）会被自动清理。",
+        "auto.dlg.task": "计划任务状态：{state}",
+        "auto.task.on": "已注册",
+        "auto.task.off": "未注册",
+        "auto.dlg.note": "定时备份由 Windows 计划任务在后台执行：即使本工具窗口未打开，也会按计划调用程序完成备份并应用保留数量。本工具不联网。",
+        "auto.dlg.save": "保存并应用",
+        "auto.dlg.valid.time": "时间格式应为 HH:MM（00:00–23:59）。",
+        "auto.dlg.valid.hours": "间隔应为 1–23 的整数小时。",
+        "auto.dlg.valid.keep": "保留数量应为 0–999 的整数（0 表示不限制）。",
+        "auto.dlg.saved.title": "自动备份设置已保存",
+        "auto.dlg.saved.msg": "{status}\n计划任务：{task}\n最近自动备份：{last}",
+        "auto.dlg.sched_fail": "设置已保存，但 Windows 计划任务注册失败：\n{err}\n\n定时自动备份尚未生效，请检查系统任务计划程序或权限。",
+        "auto.dlg.task_del_fail": "设置已保存，但移除旧计划任务失败：\n{err}",
+
         # 判定分类（列表标签）
         "verdict.native": "白板·原生",
         "verdict.synthetic": "白板·合成",
@@ -523,6 +575,7 @@ STRINGS = {
         "action.short.import": "④ Import Pack",
         "action.short.rollback": "⑤ History",
         "action.short.mark": "⑥ Restore Point",
+        "action.auto": "Auto Backup Settings…",
 
         # Disclaimer
         "disclaimer.title": "Before You Start / Disclaimer",
@@ -864,6 +917,62 @@ STRINGS = {
                                   "Advanced · Backup & Restore tab.",
         "adv.conv.run.unpack": "Unpacking and verifying",
 
+        # Progress stages (progress bar text)
+        "prog.stage.prepare": "Preparing…",
+        "prog.stage.copy": "Copying files {i}/{n}",
+        "prog.stage.zip": "Compressing archive {i}/{n}",
+        "prog.stage.unzip": "Extracting files {i}/{n}",
+        "prog.stage.verify": "Verifying files {i}/{n}",
+        "prog.stage.write": "Writing files {i}/{n}",
+        "prog.stage.recheck": "Re-checking files {i}/{n}",
+        "prog.stage.savepoint": "Backing up current data {i}/{n}",
+        "prog.stage.pack": "Packing files {i}/{n}",
+        "prog.stage.read": "Reading local store {i}/{n}",
+        "prog.stage.dump": "Exporting data {i}/{n}",
+        "prog.stage.analyze": "Analyzing whiteboard file…",
+        "prog.stage.check": "Checking compatibility {i}/{n}",
+        "prog.stage.done": "Done",
+        "prog.status": "{label} · {stage} ({pct}%)",
+        "prog.percent": "{pct}%",
+
+        # Auto backup & retention
+        "auto.row": "Auto backup: {status}",
+        "auto.status.off": "Off",
+        "auto.status.daily": "Daily at {time} · keep latest {keep} archives",
+        "auto.status.daily_unlimited": "Daily at {time} · unlimited archives",
+        "auto.status.hourly": "Every {hours} h · keep latest {keep} archives",
+        "auto.status.hourly_unlimited": "Every {hours} h · unlimited archives",
+        "auto.status.task_missing": " (scheduled task not registered)",
+        "auto.last": "Last auto backup: {when}",
+        "auto.last.never": "Never",
+        "auto.btn.settings": "Auto Backup Settings…",
+        "auto.dlg.title": "Auto Backup & Retention",
+        "auto.dlg.enable": "Enable scheduled auto backup (Windows Task Scheduler)",
+        "auto.dlg.mode": "Frequency",
+        "auto.dlg.mode.daily": "Daily",
+        "auto.dlg.mode.hourly": "Every",
+        "auto.dlg.at": "Time (HH:MM)",
+        "auto.dlg.hours": "hours (1–23)",
+        "auto.dlg.keep": "Max archives to keep (0 = unlimited)",
+        "auto.dlg.keep.hint": "After every backup (manual or scheduled), the oldest archives beyond "
+                              "this limit (folder and matching zip) are removed automatically.",
+        "auto.dlg.task": "Scheduled task: {state}",
+        "auto.task.on": "Registered",
+        "auto.task.off": "Not registered",
+        "auto.dlg.note": "Scheduled backups run in the background via Windows Task Scheduler: even "
+                         "when this window is closed, the program is invoked on schedule to back up "
+                         "and apply the retention limit. The tool never goes online.",
+        "auto.dlg.save": "Save & Apply",
+        "auto.dlg.valid.time": "Time must be HH:MM (00:00–23:59).",
+        "auto.dlg.valid.hours": "Interval must be an integer from 1 to 23 hours.",
+        "auto.dlg.valid.keep": "Keep count must be an integer from 0 to 999 (0 = unlimited).",
+        "auto.dlg.saved.title": "Auto Backup Settings Saved",
+        "auto.dlg.saved.msg": "{status}\nScheduled task: {task}\nLast auto backup: {last}",
+        "auto.dlg.sched_fail": "Settings were saved, but registering the Windows scheduled task "
+                               "failed:\n{err}\n\nScheduled auto backup is not active yet; check Task "
+                               "Scheduler or your permissions.",
+        "auto.dlg.task_del_fail": "Settings were saved, but removing the old scheduled task failed:\n{err}",
+
         # Classification labels (list tags)
         "verdict.native": "Whiteboard · native",
         "verdict.synthetic": "Whiteboard · synthetic",
@@ -1004,6 +1113,35 @@ def diagnose(facts):
             advice.append({"title": t, "body": b, "action": a})
     return {"code": code, "flags": flags, "stale": stale, "advice": advice,
             "lines": state_lines(facts)}
+
+
+def auto_status_text(settings, task_registered=True):
+    """自动备份设置的摘要文字（不含计划任务缺失提示）。"""
+    s = settings or {}
+    if not s.get("auto_enabled"):
+        return T("auto.status.off")
+    try:
+        keep = int(s.get("keep_max") or 0)
+    except (TypeError, ValueError):
+        keep = 0
+    if s.get("schedule_mode") == "hourly":
+        try:
+            hrs = int(s.get("interval_hours") or 24)
+        except (TypeError, ValueError):
+            hrs = 24
+        key = "auto.status.hourly" if keep > 0 else "auto.status.hourly_unlimited"
+        return T(key, hours=hrs, keep=keep)
+    key = "auto.status.daily" if keep > 0 else "auto.status.daily_unlimited"
+    return T(key, time=s.get("schedule_time") or "12:00", keep=keep)
+
+
+def auto_row_text(settings, task_registered=True):
+    """概览页「自动备份：…」整行文字；已启用但计划任务缺失时附加提示。"""
+    s = settings or {}
+    status = auto_status_text(s, task_registered)
+    if s.get("auto_enabled") and not task_registered:
+        status += T("auto.status.task_missing")
+    return T("auto.row", status=status)
 
 
 def disclaimer_text():
@@ -1153,6 +1291,7 @@ GUIDE_ORDER = [
     ("restore", "restore"),
     ("rollback", "rollback"),
     ("mark", "mark"),
+    ("auto", "auto"),
     ("pack", "pack"),
     ("import", "import"),
     ("reinstall", None),
@@ -1272,6 +1411,34 @@ GUIDE = {
 ## 提示
 · 还原点只在本机，不会自动复制到「文档\MSWB-存档」；如需长期保留，请同时执行「① 保存存档」。
 · 创建还原点不会修改当前数据。""",
+        },
+        "auto": {
+            "title": "自动备份与存档保留",
+            "body": r"""## 什么时候用
+· 希望白板数据自动、定期留档，不必每次手动点「① 保存存档」。
+· 存档目录里积累太多旧存档，想只保留最近若干份。
+
+## 开启与设置
+1. 在「概览」页点击「自动备份设置…」（也可在使用指引左侧选择本场景后点击底部按钮）。
+2. 勾选「启用定时自动备份（Windows 计划任务）」。
+3. 选择频率：
+   · 每天：指定时间（HH:MM，24 小时制），例如 12:00；
+   · 每隔 N 小时：N 为 1–23。
+4. 设置「最多保留存档数」：默认 10；填 0 表示不限制。
+5. 点击「保存并应用」。工具会注册名为 MSWB-ArchiveTool-AutoBackup 的 Windows 计划任务，状态显示"已注册"即生效。
+
+## 执行与保留规则
+· 到点后由 Windows 计划任务在后台调用本程序完成一次完整备份（内容与「① 保存存档」相同：整库 + 清单 + zip）。
+· 即使本工具窗口没有打开，定时备份也会按时执行；后台运行时不会弹出任何界面。
+· 保留规则对每次备份（手动与自动）都生效：备份成功后只保留最新的 N 份存档，更旧的存档目录与同名 zip 会一并删除。
+· 刚创建的那一份永远不会被清理；设置为 0 时不删除任何存档。
+· 自动备份仍保存在「文档\MSWB-存档」，与数据位于同一块磁盘；重要数据请另存一份到 U 盘或云盘。
+
+## 注意
+· 关闭「启用定时自动备份」并保存，会移除对应的计划任务，但不会删除已有存档。
+· 手动「① 保存存档」同样受保留数量限制：若不想旧存档被清理，可把数量设为 0 或调大。
+· 移动了程序位置（exe 或源码目录）后，请重新打开设置点一次「保存并应用」，让计划任务指向新路径。
+· 命令行等价：py mswb.py autobackup（按设置备份一次并清理旧存档），或 py mswb.py backup --keep 5。""",
         },
         "pack": {
             "title": "导出迁移包（源设备）",
@@ -1555,6 +1722,34 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ## Notes
 · Restore points stay on this PC and are not copied into "Documents\MSWB-存档" automatically. For long-term retention, also run "① Save Archive".
 · Creating a restore point never modifies current data.""",
+        },
+        "auto": {
+            "title": "Auto Backup & Retention",
+            "body": r"""## When to use
+· You want Whiteboard data archived automatically on a schedule without clicking "① Save Archive" each time.
+· The archive folder has accumulated too many old archives and you only want to keep the latest few.
+
+## Enable and configure
+1. On the Overview tab click "Auto Backup Settings…" (or pick this scenario in the Guide tab and click the button at the bottom).
+2. Tick "Enable scheduled auto backup (Windows Task Scheduler)".
+3. Choose the frequency:
+   · Daily: a fixed time (HH:MM, 24-hour clock), e.g. 12:00;
+   · Every N hours: N from 1 to 23.
+4. Set "Max archives to keep": default 10; 0 means unlimited.
+5. Click "Save & Apply". The tool registers a Windows scheduled task named MSWB-ArchiveTool-AutoBackup; the status shows "Registered" once active.
+
+## How it runs and what is kept
+· On schedule, Windows Task Scheduler invokes this program in the background to run a full backup (same content as "① Save Archive": complete stores + manifest + zip).
+· Scheduled backups run even when this window is closed; nothing is shown on screen when running in the background.
+· Retention applies to every backup (manual and scheduled): after a successful backup only the latest N archives are kept; older archive folders and matching zips are deleted together.
+· The archive just created is never removed; setting 0 deletes nothing.
+· Auto backups still live in "Documents\MSWB-存档", on the same drive as your data — copy important archives to a USB drive or cloud storage as well.
+
+## Notes
+· Turning off "Enable scheduled auto backup" and saving removes the scheduled task but keeps existing archives.
+· Manual "① Save Archive" is also subject to the retention limit; set it to 0 or a larger number if you want to keep older archives.
+· If you move the program (exe or source folder), open the settings and click "Save & Apply" again so the scheduled task points to the new path.
+· Command-line equivalents: py mswb.py autobackup (uses the settings to back up once and prune), or py mswb.py backup --keep 5.""",
         },
         "pack": {
             "title": "Export Migration Pack (Source PC)",
