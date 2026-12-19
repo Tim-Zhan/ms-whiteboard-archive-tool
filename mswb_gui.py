@@ -468,7 +468,16 @@ class App(tk.Tk):
         var_en = tk.BooleanVar(value=bool(s["auto_enabled"]))
         var_mode = tk.StringVar(value=s["schedule_mode"])
         var_time = tk.StringVar(value=s["schedule_time"])
-        var_hours = tk.StringVar(value=str(s["interval_hours"]))
+        var_days = tk.StringVar(value=str(s["interval_days"]))
+        var_weeks = tk.StringVar(value=str(s["interval_weeks"]))
+        var_months = tk.StringVar(value=str(s["interval_months"]))
+        var_mday = tk.StringVar(value=str(s["month_day"]))
+        wd_codes = list(mswb.WEEKDAYS)
+        wd_labels = [T("auto.weekday." + c) for c in wd_codes]
+        label_to_code = dict(zip(wd_labels, wd_codes))
+        code_to_label = dict(zip(wd_codes, wd_labels))
+        cur_wd = s.get("weekday") if s.get("weekday") in wd_codes else "MON"
+        var_wd = tk.StringVar(value=code_to_label[cur_wd])
         var_keep = tk.StringVar(value=str(s["keep_max"]))
 
         ttk.Checkbutton(box, text=T("auto.dlg.enable"), variable=var_en).pack(anchor="w")
@@ -479,15 +488,31 @@ class App(tk.Tk):
         r1.pack(fill="x")
         ttk.Radiobutton(r1, text=T("auto.dlg.mode.daily"), value="daily",
                         variable=var_mode).pack(side="left")
-        ttk.Entry(r1, textvariable=var_time, width=8).pack(side="left", padx=(8, 4))
-        ttk.Label(r1, text=T("auto.dlg.at")).pack(side="left")
+        ttk.Spinbox(r1, from_=1, to=365, textvariable=var_days, width=5).pack(
+            side="left", padx=(8, 4))
+        ttk.Label(r1, text=T("auto.dlg.days")).pack(side="left")
         r2 = ttk.Frame(mf)
         r2.pack(fill="x", pady=(6, 0))
-        ttk.Radiobutton(r2, text=T("auto.dlg.mode.hourly"), value="hourly",
+        ttk.Radiobutton(r2, text=T("auto.dlg.mode.weekly"), value="weekly",
                         variable=var_mode).pack(side="left")
-        ttk.Spinbox(r2, from_=1, to=23, textvariable=var_hours, width=5).pack(
+        ttk.Spinbox(r2, from_=1, to=52, textvariable=var_weeks, width=5).pack(
             side="left", padx=(8, 4))
-        ttk.Label(r2, text=T("auto.dlg.hours")).pack(side="left")
+        ttk.Label(r2, text=T("auto.dlg.weeks")).pack(side="left")
+        ttk.Combobox(r2, values=wd_labels, textvariable=var_wd, state="readonly",
+                     width=10).pack(side="left", padx=(4, 0))
+        r3 = ttk.Frame(mf)
+        r3.pack(fill="x", pady=(6, 0))
+        ttk.Radiobutton(r3, text=T("auto.dlg.mode.monthly"), value="monthly",
+                        variable=var_mode).pack(side="left")
+        ttk.Spinbox(r3, from_=1, to=12, textvariable=var_months, width=5).pack(
+            side="left", padx=(8, 4))
+        ttk.Label(r3, text=T("auto.dlg.months")).pack(side="left", padx=(0, 4))
+        ttk.Spinbox(r3, from_=1, to=28, textvariable=var_mday, width=5).pack(side="left")
+        ttk.Label(r3, text=T("auto.dlg.month_day")).pack(side="left", padx=(4, 0))
+        r4 = ttk.Frame(mf)
+        r4.pack(fill="x", pady=(8, 0))
+        ttk.Label(r4, text=T("auto.dlg.at")).pack(side="left")
+        ttk.Entry(r4, textvariable=var_time, width=8).pack(side="left", padx=(8, 0))
 
         kf = ttk.LabelFrame(box, text=T("auto.dlg.keep"), padding=(10, 6))
         kf.pack(fill="x", pady=(10, 0))
@@ -507,31 +532,71 @@ class App(tk.Tk):
         bar = ttk.Frame(box)
         bar.pack(fill="x", pady=(12, 0))
 
+        def _iv(var, lo, hi, fallback):
+            try:
+                n = int(var.get().strip())
+                if lo <= n <= hi:
+                    return n
+            except ValueError:
+                pass
+            return fallback
+
         def save():
             import re as _re
             t = var_time.get().strip()
-            hrs_s = var_hours.get().strip()
-            keep_s = var_keep.get().strip()
-            mode = var_mode.get()
-            if mode == "daily" and not _re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
+            if not _re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
                 messagebox.showwarning(T("auto.dlg.title"), T("auto.dlg.valid.time"), parent=top)
                 return
-            try:
-                hrs = int(hrs_s)
-                if not (1 <= hrs <= 23):
-                    raise ValueError
-            except ValueError:
-                messagebox.showwarning(T("auto.dlg.title"), T("auto.dlg.valid.hours"), parent=top)
+            mode = var_mode.get()
+            err = None
+            if mode == "daily":
+                try:
+                    n = int(var_days.get().strip())
+                    if not (1 <= n <= 365):
+                        raise ValueError
+                except ValueError:
+                    err = "auto.dlg.valid.days"
+            elif mode == "weekly":
+                try:
+                    n = int(var_weeks.get().strip())
+                    if not (1 <= n <= 52):
+                        raise ValueError
+                except ValueError:
+                    err = "auto.dlg.valid.weeks"
+            elif mode == "monthly":
+                try:
+                    n = int(var_months.get().strip())
+                    if not (1 <= n <= 12):
+                        raise ValueError
+                except ValueError:
+                    err = "auto.dlg.valid.months"
+                if not err:
+                    try:
+                        d = int(var_mday.get().strip())
+                        if not (1 <= d <= 28):
+                            raise ValueError
+                    except ValueError:
+                        err = "auto.dlg.valid.month_day"
+            else:
+                err = "auto.dlg.valid.time"
+            if err:
+                messagebox.showwarning(T("auto.dlg.title"), T(err), parent=top)
                 return
             try:
-                keep = int(keep_s)
+                keep = int(var_keep.get().strip())
                 if not (0 <= keep <= 999):
                     raise ValueError
             except ValueError:
                 messagebox.showwarning(T("auto.dlg.title"), T("auto.dlg.valid.keep"), parent=top)
                 return
             patch = {"auto_enabled": bool(var_en.get()), "schedule_mode": mode,
-                     "schedule_time": t, "interval_hours": hrs, "keep_max": keep}
+                     "schedule_time": t,
+                     "interval_days": _iv(var_days, 1, 365, s["interval_days"]),
+                     "interval_weeks": _iv(var_weeks, 1, 52, s["interval_weeks"]),
+                     "interval_months": _iv(var_months, 1, 12, s["interval_months"]),
+                     "weekday": label_to_code.get(var_wd.get(), s["weekday"]),
+                     "month_day": _iv(var_mday, 1, 28, s["month_day"]),
+                     "keep_max": keep}
             try:
                 saved = mswb.save_settings(patch)
             except OSError as e:
@@ -547,8 +612,6 @@ class App(tk.Tk):
                 self._refresh_auto_row()
                 return
             status = i18n.auto_status_text(saved, reg)
-            if not saved.get("auto_enabled") or reg:
-                pass
             last = saved.get("last_auto") or T("auto.last.never")
             messagebox.showinfo(
                 T("auto.dlg.saved.title"),
@@ -1599,18 +1662,20 @@ def task_command():
 
 
 def schedule_args(settings, enabled=True):
-    """构造创建计划任务的 schtasks 参数；未启用时返回 None。"""
+    """构造创建计划任务的 schtasks 参数（按天/周/月）；未启用时返回 None。"""
     if not enabled:
         return None
-    if settings.get("schedule_mode") == "hourly":
-        try:
-            n = int(settings.get("interval_hours") or 1)
-        except (TypeError, ValueError):
-            n = 1
-        n = max(1, min(23, n))
-        sched = ["/SC", "HOURLY", "/MO", str(n)]
+    s = mswb._sanitize_settings(settings or {})
+    mode = s["schedule_mode"]
+    t = s["schedule_time"]
+    if mode == "weekly":
+        sched = ["/SC", "WEEKLY", "/MO", str(s["interval_weeks"]),
+                 "/D", s["weekday"], "/ST", t]
+    elif mode == "monthly":
+        sched = ["/SC", "MONTHLY", "/MO", str(s["interval_months"]),
+                 "/D", str(s["month_day"]), "/ST", t]
     else:
-        sched = ["/SC", "DAILY", "/ST", settings.get("schedule_time") or "12:00"]
+        sched = ["/SC", "DAILY", "/MO", str(s["interval_days"]), "/ST", t]
     return ["schtasks", "/Create", "/TN", TASK_NAME, "/TR", task_command(), "/F"] + sched
 
 
