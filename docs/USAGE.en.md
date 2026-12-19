@@ -368,11 +368,19 @@ See the "Command-line reference" in the README, or run py mswb.py --help.
 · You used Microsoft Whiteboard on two PCs and want all whiteboards from both on one PC (not a whole-store replace).
 · You have an older archive and want to add its whiteboards to the current library while keeping the existing ones.
 
+### The easy way (recommended)
+1. On the Overview tab click **⑦ Merge Two Archives**.
+2. When asked, pick the other archive: Yes = an archive zip (zip / .mswbpack), No = an archive folder (backup archive folder or store folder), Cancel = exit. Your current Whiteboard data is used as the base automatically.
+3. Confirm and wait. A dialog shows the gallery card count and asks whether to write the result to Whiteboard now: Yes = closes Whiteboard → backs up the current library → writes the merged library; No = keeps the merged library only (write it later from the Merge Archives tab).
+4. Reopen Microsoft Whiteboard; the gallery lists all whiteboards from both sides.
+
+> To pick both archives yourself (for example merging two old archives, or only generating a new library), use the "Merge Archives" tab below or the command line.
+
 ### Requirements
-· Both archives must come from the same Whiteboard version (20.11214.x). An older-format store is detected and rejected; nothing is damaged.
+· Both archives must use the same layout generation (current 20.11214.x). An archive in the older layout (saved under 52.x) is detected and rejected without damaging anything; to upgrade it, open that library once in the installed Microsoft Whiteboard and create or edit a whiteboard (the app upgrades it automatically), then save a fresh archive and merge.
 · If both sides edited the same base whiteboard differently, Archive A (base) wins.
 
-### Steps
+### Steps (Merge Archives tab)
 1. Open the "Merge Archives" tab.
 2. Pick "Archive A (base)" and "Archive B (to merge in)": a backup archive folder or `.zip` created by this tool ("Folder…" / "Zip/Pack…"), a migration pack `.mswbpack` ("Zip/Pack…"), or a `SURFACE-159.50` store folder under `LocalState` ("Folder…").
 3. "Output to" can stay empty (default `Documents\MSWB-存档\MSWB-Merged-<time>`) or point to an empty folder.
