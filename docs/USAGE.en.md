@@ -23,6 +23,7 @@ Applies to: v2.5.2 | [简体中文](USAGE.md) | [Back to README](../README.en.md
 11. [Status & Troubleshooting](#11-status--troubleshooting)
 12. [FAQ](#12-faq)
 13. [Scope, Limits & Safety](#13-scope-limits--safety)
+14. [Merge Two Archives](#14-merge-two-archives)
 
 ---
 
@@ -298,10 +299,10 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ## 12. FAQ
 
 ### Why can't I export just one whiteboard?
-Microsoft Whiteboard's local data is a generic object store; it does not keep a "whiteboard list", so locally there is no record of which objects belong to which whiteboard. This tool therefore backs up and migrates complete stores only. See "About".
+Microsoft Whiteboard keeps everything in one LevelDB store: each whiteboard's objects cross-reference library-level structures and indices, and the app offers no single-whiteboard export/import entry. This tool therefore backs up and migrates complete stores; to combine the whiteboards of two archives into one, use [14. Merge Two Archives](#14-merge-two-archives). See "About".
 
 ### Can two archives be merged into more whiteboards?
-No. Merged objects would not be recognized as separate whiteboards; the feature was removed in 2.3.0.
+Yes (since 2.6.0). Open the "Merge Archives" tab, pick the two archives (folder, zip, migration pack or store folder) and click "Start Merge": the merged gallery lists all whiteboards from both sides and each opens with its own content. Both archives must come from the same Whiteboard version (20.11214.x); if both sides edited the same base whiteboard differently, Archive A (base) wins. See [14. Merge Two Archives](#14-merge-two-archives).
 
 ### Will restoring overwrite my current data?
 It replaces the whole store, but first saves the current data as <store>.pre-restore-<timestamp>, which you can recover in "⑤ Restore History".
@@ -336,13 +337,13 @@ See the "Command-line reference" in the README, or run py mswb.py --help.
 ## 13. Scope, Limits & Safety
 
 ### What the tool does
-· Full-store backup (①), full-store restore (②), migration pack export/import (③④), automatic pre-write backups with history restore (⑤), manual restore points (⑥).
+· Full-store backup (①), full-store restore (②), migration pack export/import (③④), automatic pre-write backups with history restore (⑤), manual restore points (⑥), merging two archives ("Merge Archives" tab / CLI merge).
 · Backs up automatically before every write and checks file counts; verifies every file against the manifest before restoring; verifies every file again after writing.
 · Works only on Microsoft Whiteboard's local data folders on this PC; cloud content is never modified.
 
 ### What the tool does not do
-· Export/import a single whiteboard (the app has no such interface, and there is no whiteboard list locally).
-· Merge archives.
+· Export/import a single whiteboard (the app has no such interface).
+· Merge per-object edits made to the same base whiteboard in both archives (Archive A wins).
 · Write .whiteboard files into the app, or turn SVG into editable ink.
 · Read, back up or convert .zclboard files.
 · Go online, upload or collect data.
@@ -358,3 +359,43 @@ See the "Command-line reference" in the README, or run py mswb.py --help.
 · Third-party open-source software, not affiliated with, authorized by or endorsed by Microsoft Corporation; Microsoft Whiteboard is its trademark.
 · The tool reads and writes the app's local database directly, which carries inherent risk; the author accepts no liability for data loss or corruption.
 · Provided "AS IS", without warranty of any kind. See the first-run disclaimer and the README for the full text.
+
+---
+
+## 14. Merge Two Archives
+
+### When to use
+· You used Microsoft Whiteboard on two PCs and want all whiteboards from both on one PC (not a whole-store replace).
+· You have an older archive and want to add its whiteboards to the current library while keeping the existing ones.
+
+### Requirements
+· Both archives must come from the same Whiteboard version (20.11214.x). An older-format store is detected and rejected; nothing is damaged.
+· If both sides edited the same base whiteboard differently, Archive A (base) wins.
+
+### Steps
+1. Open the "Merge Archives" tab.
+2. Pick "Archive A (base)" and "Archive B (to merge in)": a backup archive folder or `.zip` created by this tool ("Folder…" / "Zip/Pack…"), a migration pack `.mswbpack` ("Zip/Pack…"), or a `SURFACE-159.50` store folder under `LocalState` ("Folder…").
+3. "Output to" can stay empty (default `Documents\MSWB-存档\MSWB-Merged-<time>`) or point to an empty folder.
+4. Click "Start Merge" and wait. The log lists: both archive locations, the number of remapped objects, B's row chain, the skipped duplicate base row, the merged row chain (that is the gallery card count) and record chain, and the read-back verification.
+5. When "Merge complete" appears, the output folder holds a complete new local library; neither input archive was modified.
+6. Make sure Microsoft Whiteboard is closed, click "Write to Whiteboard…" and confirm. The current library is saved as `<store>.pre-restore-<timestamp>` first, then replaced by the merged library.
+7. Open Microsoft Whiteboard: the gallery lists all whiteboards from both sides, and each opens with its own content.
+
+### Reading the result
+· "Merged row chain … (N cards)" — N is the gallery card count after merging (including the shared base whiteboard).
+· "Remapped objects" are objects that shared an ID but differed in content (random GUIDs, chain pointers, timestamps, ...); they were moved to a fresh ID range with every pointer rewritten.
+· Each whiteboard keeps its own "last edited" time; the base card comes from Archive A.
+
+### Command line
+```bat
+py mswb.py merge "D:\ArchiveA" "D:\ArchiveB" -o D:\merged
+py mswb.py merge "D:\ArchiveA.zip" "D:\store-folder" --apply --yes
+```
+· Inputs can be a backup archive folder / zip, a migration pack, or a store folder.
+· Without `--apply` only the new library is generated; `--apply --yes` backs up the current library first and then writes the merged one.
+· `--to DIR` selects the target packages folder (same as restore); `--force` proceeds even if the store is locked.
+
+### Tips & troubleshooting
+· Error "not a store of this Whiteboard version (20.11214.x): missing whiteboard list page objects": the path is not the main app's store (Microsoft.Whiteboard_8wekyb3d8bbwe), possibly an old or modified app folder; pick `LocalState\SURFACE-159.50` instead.
+· If the gallery is not what you expected after writing: use "⑤ Restore History" and pick the automatic pre-write point to roll back.
+· Merging does not attempt per-object merging when the same base whiteboard was edited in both archives: Archive A wins.
