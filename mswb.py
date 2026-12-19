@@ -10,11 +10,13 @@ mswb.py — Microsoft Whiteboard 白板存档工具（核心库 + 命令行）
 官方应用没有任何文件式"导入/导出"，所以"把官方白板导出、再导回官方白板"在本工具里
 = 整库快照（导出）+ 整库写回（导回），可跨机器搬运。
 
-四件事：
+五件事：
   1) 备份 / 校验 / 恢复   本机微软白板应用的本地库与图片资产，SHA-256 逐文件校验、可回滚
-  2) 迁移包               备份 + 白板文件 + 清单 → 单个 .mswbpack，另一台机器上校验后落地
-  3) 解析本地库            自研 LevelDB 只读读取器：键/类名统计、资产还原、文本抢救
-  4) 白板文件甄别          .whiteboard 到底是真 Fluid 容器、还是自己造的合成文件；结构树 / 往返重建
+  2) 融合两份存档         把两份各自独立的白板库并成一份（对象并集 + 撞号重映射 + 图库行链拼接），
+                          融合后图库同时列出双方全部白板、各自内容逐张可打开（v2.6.0）
+  3) 迁移包               备份 + 白板文件 + 清单 → 单个 .mswbpack，另一台机器上校验后落地
+  4) 解析本地库            自研 LevelDB 只读读取器：键/类名统计、资产还原、文本抢救
+  5) 白板文件甄别          .whiteboard 到底是真 Fluid 容器、还是自己造的合成文件；结构树 / 往返重建
 
 命令：
   mswb scan                              扫描本机白板数据源（含真伪初判）
@@ -22,6 +24,7 @@ mswb.py — Microsoft Whiteboard 白板存档工具（核心库 + 命令行）
   mswb verify  ARCHIVE                   校验备份（SHA-256）
   mswb list    ARCHIVE                   列出备份内容
   mswb restore ARCHIVE [--yes] [--force] 恢复备份到本机应用目录
+  mswb merge   A B [-o DIR] [--apply --yes] 融合两份存档（图库同时保留双方全部白板）
   mswb pack    ARCHIVE -o X.mswbpack     打成迁移包
   mswb unpack  X.mswbpack [-o DIR]       校验并展开迁移包
   mswb dump    [--store DIR] [-o DIR]    解析本地库 → JSONL / 资产 / 文本
@@ -58,7 +61,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.5.2"
+VERSION = "2.6.0"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -1260,17 +1263,598 @@ def _asset_files(dbdir):
     return out
 
 
-def merge_store(base_dir, extra_dir, prefer="base", log=None):
-    """已停用。
+# =============================================================================
+# 5b. 两份存档融合（v2.6.0）
+# =============================================================================
+# 官方白板把“我的白板”列表存在本地库 SURFACE-159.50 的两条链表页里：
+#   · 页 0x1c63b4：图库行链。锚点 0x1c63d7，链首行 0x1c63c7 指向第一行。图库里的
+#     每张卡片 = 行链上的一个节点：每行 [1]=元数据键（class2）[4]=持有者 GUID
+#     [5]=序号 [6]=列节点 [9]/[8]=记录对象。
+#   · 页 0x1c6404：白板记录链。头节点 0x1c6905，[8]=next、[9]=prev，节点里存着
+#     白板 GUID、编辑时间（.NET ticks，UTC）和记录元数据。
+# 链表节点里的指针都是 (对象ID<<8)|标志位，对象 ID 是 8 字节大端。
+# 两份来自同一底库的存档会大面积“同号不同值”（随机 GUID、next/prev 指针、时间戳），
+# 所以融合按三步做：
+#   1) 对象并集 + 撞号重映射：B（extra）里与 A（base）同号但内容不同的对象整棵搬到
+#      新号段（不动点迭代，指针同步改写）。两页的骨架对象、底库对象（ID<0x1e6210）不搬。
+#   2) 行链拼接：A 的行全部保留；B 的链首行是 B 迁移底库时自己复制的“底板副本”
+#      （在 A 里没有对应行），不接进图库，否则会多出一张重复的底板卡片；B 其余行
+#      接在 A 的链首行之后。原生布局：链首行之后第一个节点是唯一的 73 字节/0x61
+#      短节点（没有 prev 槽，[8]=记录），其余节点是 81 字节/0xE1（[7]=next、[8]=prev、
+#      [9]=记录），prev 反向成环，尾节点的 next 指回链首行。
+#   3) 记录链重排（头节点后第一个是 73 字节/0x65，其余 81 字节/0xE5）、表头持有者
+#      计数（0x1c63a3 末尾 u32）与 key0 水位（b"\0"*8）同步刷新，写进新 .log 并更新 MANIFEST。
+# 实测（官方 20.11214.5532，断网后台运行）：融合后的库在图库里同时列出双方全部白板，
+# 逐张打开后各自的手写内容都在。
+_MRG_CORE = frozenset((0x1c63a3, 0x1c63b4, 0x1c6404, 0x1c63c7, 0x1c63d7, 0x1c6415,
+                       0x1c6905, 0x1e4fd5))
+_MRG_BASE_WM = 0x1e6210
+_MRG_KEY0 = b"\x00" * 8
+_MRG_ROW_ANCHOR = 0x1c63d7
+_MRG_REC_HEAD = 0x1c6905
+_MRG_HDR = 0x1c63a3
+_MRG_ROW_PAGE = 0x1c63b4
+_MRG_REC_PAGE = 0x1c6404
 
-    曾经用来把 extra_dir 的对象并进 base_dir，但实测：白板应用不显示并进来的对象
-    （本地库没有“板列表”，也没有对象树的根，父节点全在库外），
-    所以“合并两份存档让两块板都出现”做不到。这个函数不再被任何界面或命令行调用，
-    只为兼容旧脚本保留导入名，调用会直接报错。
+
+def _mrg_split(D):
+    objs, edges, idx, other = {}, {}, {}, {}
+    for k, v in D.items():
+        if len(k) == 8 and k != _MRG_KEY0:
+            objs[int.from_bytes(k, "big")] = v
+        elif len(k) == 26:
+            edges[k] = v
+        elif len(k) == 24:
+            idx[k] = v
+        else:
+            other[k] = v
+    return objs, edges, idx, other
+
+
+def _mrg_rw(blob, mp, idsB, cls=None):
+    """把 blob 里指向 B 对象的指针按 mp 改号（原地返回新 bytes）。
+
+    类 2（GUID 对象）的指针不是 8 字节对齐的，单独按它的记录格式解析：
+    GUID16 + tag + N×u64 LE 指针（tag 以 0xffffffff 结尾时多 2 字节）。
     """
-    raise RuntimeError(
-        "合并功能已移除：本地库不含“板列表”，并进来的对象不会被应用显示。"
-        "换机请整库替换（restore）。")
+    if cls == 2 and len(blob) >= 18:
+        n = len(blob)
+        if n >= 22 and blob[16:20] == b"\xff\xff\xff\xff":
+            start, cnt = 22, blob[21]
+        else:
+            start, cnt = 18, blob[17]
+        if start + 8 * cnt == n:
+            b = None
+            for j in range(cnt):
+                o = start + 8 * j
+                w = struct.unpack_from("<Q", blob, o)[0]
+                if w and w in idsB and mp[w] != w:
+                    if b is None:
+                        b = bytearray(blob)
+                    struct.pack_into("<Q", b, o, mp[w])
+            return blob if b is None else bytes(b)
+    b = None
+    for o in range(0, len(blob) - 7, 8):
+        w = struct.unpack_from("<Q", blob, o)[0]
+        if not w:
+            continue
+        if w in idsB:
+            nw = mp[w]
+        else:
+            sh = w >> 8
+            if sh and sh in idsB:
+                nw = (mp[sh] << 8) | (w & 0xFF)
+            else:
+                continue
+        if nw != w:
+            if b is None:
+                b = bytearray(blob)
+            struct.pack_into("<Q", b, o, nw)
+    return blob if b is None else bytes(b)
+
+
+def _mrg_q(v, idx):
+    return struct.unpack_from("<Q", v, idx * 8)[0]
+
+
+def _merge_kv(A, B, log=None):
+    """核心融合：A=底库（base），B=要并进来的库（extra）。返回 (puts, info)。"""
+    log = log or (lambda m: None)
+    objsA, edgesA, idxA, othA = _mrg_split(A)
+    objsB, edgesB, idxB, othB = _mrg_split(B)
+    if not objsA or not objsB:
+        raise RuntimeError("本地库为空或无法解析，不能融合")
+    for tag, objs in (("底库", objsA), ("待并入库", objsB)):
+        if _MRG_ROW_ANCHOR not in objs or _MRG_REC_HEAD not in objs:
+            raise RuntimeError("%s不是这份白板版本（20.11214.x）的本地库：缺少白板列表页对象" % tag)
+    idsB = set(objsB)
+    wmA = struct.unpack_from("<Q", A[_MRG_KEY0], 0)[0]
+    wmB = struct.unpack_from("<Q", B[_MRG_KEY0], 0)[0]
+    maxA = max(objsA)
+    maxB = max(objsB)
+    cur = (max(wmA, wmB, maxA + 0x10, maxB + 0x10) + 0xF) & ~0xF
+    mp = {i: i for i in idsB}
+    fresh = {}
+    passes = 0
+    changed = True
+    while changed:
+        changed = False
+        passes += 1
+        for i in sorted(idsB):
+            if i in fresh or i in _MRG_CORE or i < _MRG_BASE_WM:
+                continue
+            av = objsA.get(i)
+            if av is None:
+                continue
+            if _mrg_rw(objsB[i], mp, idsB, i & 0xF) != av:
+                mp[i] = cur | (i & 0xF)
+                fresh[i] = mp[i]
+                cur += 0x10
+                changed = True
+    log("待并入库 %d 个对象，其中 %d 个同号不同值已改到新号段（迭代 %d 轮）"
+        % (len(idsB), len(fresh), passes))
+
+    puts = {}
+    for i, v in objsB.items():
+        ni = mp[i]
+        nv = _mrg_rw(v, mp, idsB, i & 0xF)
+        if ni == i:
+            if i in objsA:
+                if objsA[i] == nv or i in _MRG_CORE or i < _MRG_BASE_WM:
+                    continue
+                raise RuntimeError("内部错误：对象 %x 的撞号未解决" % i)
+            puts[i.to_bytes(8, "big")] = nv
+            continue
+        puts[ni.to_bytes(8, "big")] = nv
+    # 26 字节边：<parent 8B><child 8B><tag 2B><payload 8B>，值=8B LE 节点 ID
+    edge_conf = 0
+    for k, v in edgesB.items():
+        p = int.from_bytes(k[:8], "big")
+        c = int.from_bytes(k[8:16], "big")
+        nk = mp.get(p, p).to_bytes(8, "big") + mp.get(c, c).to_bytes(8, "big") + k[16:]
+        if len(v) == 8:
+            t = int.from_bytes(v, "little")
+            nv = mp.get(t, t).to_bytes(8, "little")
+        else:
+            nv = _mrg_rw(v, mp, idsB)
+        if nk in edgesA:
+            if edgesA[nk] != nv:
+                edge_conf += 1
+            continue
+        puts[nk] = nv
+    # 24 字节三元组索引
+    for k, v in idxB.items():
+        parts = [int.from_bytes(k[o:o + 8], "big") for o in (0, 8, 16)]
+        nk = b"".join(mp.get(x, x).to_bytes(8, "big") for x in parts)
+        if len(v) == 8:
+            t = int.from_bytes(v, "little")
+            nv = mp.get(t, t).to_bytes(8, "little")
+        else:
+            nv = _mrg_rw(v, mp, idsB)
+        if nk in idxA:
+            av = idxA[nk]
+            if av == nv:
+                continue
+            if not av and nv:
+                puts[nk] = nv
+            continue
+        puts[nk] = nv
+    # 其余键（跳过底库水位）
+    for k, v in othB.items():
+        if k == _MRG_KEY0:
+            continue
+        puts[k] = _mrg_rw(v, mp, idsB) if isinstance(v, (bytes, bytearray)) else v
+
+    def M(i):
+        k = i.to_bytes(8, "big")
+        return puts.get(k, objsA.get(i))
+
+    def setM(i, v):
+        puts[i.to_bytes(8, "big")] = v
+
+    # ---------- 读原库的两条链 ----------
+    def rows(get):
+        av = get(_MRG_ROW_ANCHOR)
+        out = []
+        if av is None or (av[0] & 0xFF) == 0x45:
+            return out                      # 空行链（应用还没迁移过的底库）
+        h = _mrg_q(av, 7) >> 8
+        while h and (h & 0xF) == 7 and h not in out and len(out) < 4096:
+            out.append(h)
+            v = get(h)
+            if v is None:
+                break
+            nx = _mrg_q(v, 7) >> 8
+            if (nx & 0xF) != 7:
+                break
+            h = nx
+        return out
+
+    def recs(get):
+        out = []
+        v = get(_MRG_REC_HEAD)
+        if v is None:
+            return out
+        h = _mrg_q(v, 8) >> 8
+        while h and h != _MRG_REC_HEAD and h not in out and len(out) < 65536:
+            out.append(h)
+            v = get(h)
+            if v is None:
+                break
+            h = _mrg_q(v, 8) >> 8
+        return out
+
+    listA7 = rows(lambda i: objsA.get(i))
+    listB7 = rows(lambda i: objsB.get(i))
+    seqA5 = recs(lambda i: objsA.get(i))
+    seqB5 = recs(lambda i: objsB.get(i))
+    listB7m = [mp[x] for x in listB7]
+    seqB5m = [mp[x] for x in seqB5]
+    log("底库行链 %s；待并入库行链 %s → %s"
+        % (" → ".join("%x" % x for x in listA7) or "(空)",
+           " → ".join("%x" % x for x in listB7) or "(空)",
+           " → ".join("%x" % x for x in listB7m) or "(空)"))
+
+    # ---------- 行链拼接 ----------
+    setA7 = set(listA7)
+    newB7 = [x for x in listB7m if x not in setA7]
+    skipped_base_row = None
+    if listA7 and newB7 and listB7m and newB7[0] == listB7m[0]:
+        # B 的链首行 = B 迁移底库时自己复制的“底板副本”，在 A 里不存在，不接入图库
+        skipped_base_row = newB7[0]
+        newB7 = newB7[1:]
+        log("待并入库的链首行 %x 是它复制的底板副本，不接入图库（避免重复卡片）" % skipped_base_row)
+    if listA7:
+        merged7 = [listA7[0]] + newB7 + listA7[1:]
+    elif newB7:
+        merged7 = listB7m                   # 底库还没行链：直接沿用 B 的行序
+    else:
+        merged7 = []
+    log("融合后行链 %s（%d 张卡片）"
+        % (" → ".join("%x" % x for x in merged7) or "(空)", len(merged7)))
+
+    if merged7:
+        n = len(merged7)
+        av0 = M(_MRG_ROW_ANCHOR)
+        if len(av0) == 81:
+            tail = av0[80:81]
+        elif len(av0) == 73:
+            tail = av0[72:73]
+        else:
+            raise RuntimeError("行链锚点对象长度异常：%d" % len(av0))
+        av = bytearray(av0[:64]) + b"\x00" * 16
+        own = _mrg_q(av0, 0) >> 8
+        struct.pack_into("<Q", av, 0, (own << 8) | 0x65)
+        struct.pack_into("<Q", av, 7 * 8, (merged7[0] << 8) | (_mrg_q(av0, 7) & 0xFF))
+        struct.pack_into("<Q", av, 8 * 8, (_MRG_ROW_ANCHOR << 8) | (_mrg_q(av0, 8) & 0xFF))
+        struct.pack_into("<Q", av, 9 * 8, 0)
+        setM(_MRG_ROW_ANCHOR, bytes(av) + tail)
+        for idx, rid in enumerate(merged7):
+            v = M(rid)
+            if v is None:
+                raise RuntimeError("行链节点 %x 不存在" % rid)
+            nxt = merged7[(idx + 1) % n]
+            prv = merged7[idx - 1]
+            # 原生布局：链首行之后第一个节点是唯一的 73B/0x61 短节点（[8]=记录），
+            # 其余都是 81B/0xE1（[8]=prev、[9]=记录）。图库按 next 顺序列出卡片。
+            short_node = (idx == 1)
+            if len(v) == 81:
+                rec = _mrg_q(v, 9) >> 8
+                tail = v[80:81]
+            elif len(v) == 73:
+                rec = _mrg_q(v, 8) >> 8
+                tail = v[72:73]
+            else:
+                raise RuntimeError("行节点 %x 长度异常：%d" % (rid, len(v)))
+            base = bytearray(v[:64])
+            own = _mrg_q(v, 0) >> 8
+            struct.pack_into("<Q", base, 0, (own << 8) | (0x61 if short_node else 0xE1))
+            struct.pack_into("<Q", base, 7 * 8, (nxt << 8) | (_mrg_q(v, 7) & 0xFF))
+            if short_node:
+                nv = bytes(base) + struct.pack("<Q", (rec << 8) | 0) + tail
+                if len(nv) != 73:
+                    raise RuntimeError("行节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            else:
+                nv = (bytes(base) + struct.pack("<Q", (prv << 8) | 0)
+                      + struct.pack("<Q", (rec << 8) | 0) + tail)
+                if len(nv) != 81:
+                    raise RuntimeError("行节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            setM(rid, nv)
+
+    # ---------- 记录链 ----------
+    setA5 = set(seqA5)
+    newB5 = [x for x in seqB5m if x not in setA5]
+    merged5 = (newB5 + list(seqA5)) if (seqA5 or newB5) else []
+    log("融合后记录链 %s" % (" → ".join("%x" % x for x in merged5) or "(空)"))
+    if merged5:
+        m = len(merged5)
+        for idx, rid in enumerate(merged5):
+            v = M(rid)
+            if v is None:
+                raise RuntimeError("记录节点 %x 不存在" % rid)
+            nxt = merged5[idx + 1] if idx + 1 < m else _MRG_REC_HEAD
+            prv = merged5[idx - 1] if idx > 0 else _MRG_REC_HEAD
+            newest = (idx == 0)
+            if len(v) == 81:
+                tail = v[80:81]
+            elif len(v) == 73:
+                tail = v[72:73]
+            else:
+                raise RuntimeError("记录节点 %x 长度异常：%d" % (rid, len(v)))
+            base = bytearray(v[:72])
+            own = _mrg_q(v, 0) >> 8
+            struct.pack_into("<Q", base, 0, (own << 8) | (0x65 if newest else 0xE5))
+            struct.pack_into("<Q", base, 8 * 8, (nxt << 8) | (_mrg_q(v, 8) & 0xFF))
+            if newest:
+                nv = bytes(base) + tail
+                if len(nv) != 73:
+                    raise RuntimeError("记录节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            else:
+                nv = bytes(base) + struct.pack("<Q", (prv << 8) | 0) + tail
+                if len(nv) != 81:
+                    raise RuntimeError("记录节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            setM(rid, nv)
+        vh = bytearray(M(_MRG_REC_HEAD))
+        if len(vh) == 73:
+            vh = bytearray(vh[:72] + struct.pack("<Q", 0) + b"\x00")
+        struct.pack_into("<Q", vh, 8 * 8, (merged5[0] << 8) | (_mrg_q(vh, 8) & 0xFF))
+        struct.pack_into("<Q", vh, 9 * 8, (merged5[-1] << 8) | (_mrg_q(vh, 9) & 0xFF))
+        vh[0] = (vh[0] & ~0xFF) | 0xE5
+        setM(_MRG_REC_HEAD, bytes(vh))
+
+    # ---------- 表头持有者计数 ----------
+    holders = set()
+    for src in (edgesA, puts):
+        for k in src:
+            if len(k) == 26 and int.from_bytes(k[:8], "big") == _MRG_REC_PAGE and k[16:18] == b"\x80\x00":
+                holders.add(int.from_bytes(k[8:16], "big"))
+    hv = bytearray(M(_MRG_HDR))
+    struct.pack_into("<I", hv, len(hv) - 4, len(holders))
+    setM(_MRG_HDR, bytes(hv))
+
+    puts[_MRG_KEY0] = struct.pack("<QQ", cur, 0xFFFFFFFFFFFFFFF0)
+    info = {
+        "remapped": len(fresh), "mp": mp, "rows": merged7, "records": merged5,
+        "skipped_row": skipped_base_row, "holders": len(holders),
+        "edge_conflicts": edge_conf,
+    }
+    return puts, info
+
+
+def _looks_like_merge_store(p):
+    """目录像不像一份可以直接融合的 LevelDB 库（要有 MANIFEST 和至少一个数据文件）。"""
+    if not os.path.isdir(p):
+        return False
+    try:
+        names = os.listdir(p)
+    except OSError:
+        return False
+    has_man = any(n.upper().startswith("MANIFEST-") for n in names)
+    has_data = any(n.lower().endswith((".ldb", ".log", ".sst")) for n in names)
+    return has_man and has_data
+
+
+def _locate_merge_store(src):
+    """把用户给的路径（库目录 / 备份存档目录 / 备份 zip / 迁移包）解析成库目录。
+
+    返回 (库目录, 临时目录或 None)；临时目录由调用方用 cleanup_archive 清理。
+    """
+    if not src or not str(src).strip():
+        raise ValueError("未指定存档路径")
+    src = str(src).strip().strip('"')
+    if os.path.isdir(src):
+        if _looks_like_merge_store(src):
+            return os.path.abspath(src), None
+        if not os.path.isfile(os.path.join(src, MANIFEST_NAME)):
+            # 备份根目录下没有 manifest.json 时也试着找 store/ 子目录
+            sd = os.path.join(src, "store")
+            if not os.path.isdir(sd) and not _looks_like_store(src):
+                raise ValueError("这个目录里没有白板本地库：%s" % src)
+    root, tmp = load_archive(src)
+    try:
+        cands = []
+        sd = os.path.join(root, "store")
+        if os.path.isdir(sd):
+            for pkg in sorted(os.listdir(sd)):
+                pd = os.path.join(sd, pkg)
+                if not os.path.isdir(pd):
+                    continue
+                for name in sorted(os.listdir(pd)):
+                    d = os.path.join(pd, name)
+                    if _looks_like_merge_store(d):
+                        cands.append(d)
+        if not cands:
+            for dp, _dn, fns in os.walk(root):
+                if _looks_like_merge_store(dp):
+                    cands.append(dp)
+        if not cands:
+            raise ValueError("这个存档里没有白板本地库：%s" % src)
+        def _rank(p):
+            pkg = os.path.basename(os.path.dirname(p)).lower()
+            name = os.path.basename(p)
+            p0 = 0 if pkg == "microsoft.whiteboard_8wekyb3d8bbwe" else (2 if "optimized" in pkg else 1)
+            return (p0, 0 if re.match(r"^SURFACE-[\d.]+$", name, re.I) else 1, p)
+
+        cands.sort(key=_rank)
+        return cands[0], tmp
+    except Exception:
+        cleanup_archive(tmp)
+        raise
+
+
+def merge_store(base_dir, extra_dir, out_dir=None, log=None):
+    """把 extra_dir 这份库融合进 base_dir 这份库，生成一份新的完整库（两份输入都不动）。
+
+    返回统计字典；out_dir 是写出的新库目录（默认放到 文档\\MSWB-存档\\MSWB-Merged-<时间>\\<库名>）。
+    """
+    log = log or (lambda m: None)
+    base_dir = os.path.abspath(base_dir)
+    extra_dir = os.path.abspath(extra_dir)
+    for tag, d in (("底库", base_dir), ("待并入库", extra_dir)):
+        if not _looks_like_merge_store(d):
+            raise RuntimeError("%s不是白板本地库目录：%s" % (tag, d))
+    with _phase(0.0, 1.0):
+        _prog(0.02, "read")
+        A = read_leveldb(base_dir)
+        if not A:
+            raise RuntimeError("底库读不出任何数据：%s" % base_dir)
+        _prog(0.14, "read")
+        B = read_leveldb(extra_dir)
+        if not B:
+            raise RuntimeError("待并入库读不出任何数据：%s" % extra_dir)
+        _prog(0.28, "merge")
+        puts, info = _merge_kv(A, B, log=log)
+        _prog(0.55, "write")
+        if out_dir is None:
+            root = os.path.join(default_out_dir(), "MSWB-Merged-%s" % now_stamp())
+            k = 2
+            while os.path.exists(root):
+                root = os.path.join(default_out_dir(), "MSWB-Merged-%s-%d" % (now_stamp(), k))
+                k += 1
+            out_dir = os.path.join(root, os.path.basename(base_dir.rstrip("\\/")))
+        else:
+            out_dir = os.path.abspath(out_dir)
+        if os.path.exists(out_dir) and os.listdir(out_dir):
+            raise RuntimeError("输出目录已存在且不为空，请换一个输出位置：%s" % out_dir)
+        ensure_dir(out_dir)
+        _prog(0.60, "write")
+        for name in os.listdir(base_dir):
+            if name.upper() in ("LOCK", "LOG", "LOG.OLD"):
+                continue
+            sp = os.path.join(base_dir, name)
+            dp = os.path.join(out_dir, name)
+            if os.path.isdir(sp):
+                shutil.copytree(sp, dp, dirs_exist_ok=True)
+            else:
+                shutil.copy2(sp, dp)
+        _prog(0.72, "write")
+        append_objects(out_dir, puts, log=None)
+        _prog(0.86, "verify")
+        # 回读复核：所有写入的键都在，水位正确
+        chk = read_leveldb(out_dir)
+        miss = sum(1 for k, v in puts.items() if chk.get(k) != v)
+        if miss:
+            raise RuntimeError("写出后复核失败：有 %d 个键与预期不一致，请勿使用这份输出：%s"
+                               % (miss, out_dir))
+        _prog(1.0, "done")
+        log("融合完成：写出 %d 个键（其中并入库 %d 个），回读复核一致" % (len(puts), len(B)))
+        return {
+            "out": out_dir, "base": base_dir, "extra": extra_dir,
+            "keys_base": len(A), "keys_extra": len(B), "keys_out": len(chk),
+            "puts": len(puts), "remapped": info["remapped"],
+            "rows": info["rows"], "records": info["records"],
+            "cards": len(info["rows"]), "holders": info["holders"],
+            "skipped_row": info["skipped_row"], "edge_conflicts": info["edge_conflicts"],
+        }
+
+
+def _do_merge_unused_placeholder():
+    pass
+
+
+def do_merge(src_a, src_b, out=None, log=None):
+    """融合两份存档。
+
+    src_a / src_b 各自可以是：本地库目录、备份存档目录（含 manifest.json）、备份 zip、迁移包。
+    两份输入都不会被改动；融合结果写到 out（默认 文档\\MSWB-存档\\MSWB-Merged-<时间>）下的
+    同名库目录里。返回统计字典（含 out / root / cards / remapped ...）。
+    """
+    log = log or (lambda m: None)
+    with _phase(0.0, 1.0):
+        _prog(0.02, "prepare")
+        sa, ta = _locate_merge_store(src_a)
+        try:
+            sb, tb = _locate_merge_store(src_b)
+            try:
+                if out is None or not str(out).strip():
+                    root = os.path.join(default_out_dir(), "MSWB-Merged-%s" % now_stamp())
+                    k = 2
+                    while os.path.exists(root):
+                        root = os.path.join(default_out_dir(), "MSWB-Merged-%s-%d" % (now_stamp(), k))
+                        k += 1
+                else:
+                    root = os.path.abspath(str(out).strip().strip('"'))
+                target = os.path.join(root, os.path.basename(sa))
+                log("底库：%s" % sa)
+                log("待并入：%s" % sb)
+                res = merge_store(sa, sb, out_dir=target, log=log)
+                res["root"] = root
+                return res
+            finally:
+                cleanup_archive(tb)
+        finally:
+            cleanup_archive(ta)
+
+
+def _default_live_store():
+    """本机正在用的官方白板本地库（优先主包，而不是改版包的副本）。"""
+    stores = find_stores()
+    if not stores:
+        return None
+
+    def rank(s):
+        pkg = (s.get("package") or "").lower()
+        if pkg == "microsoft.whiteboard_8wekyb3d8bbwe":
+            p0 = 0
+        elif "optimized" in pkg:
+            p0 = 2
+        else:
+            p0 = 1
+        return (p0, -s.get("ldb_count", 0), -s.get("bytes", 0))
+
+    return sorted(stores, key=rank)[0]
+
+
+def apply_merged_store(merged_dir, target=None, yes=False, force=False, log=None):
+    """把融合好的库写进本机白板（先自动备份当前库，可回滚）。
+
+    这是唯一会改动本机数据的融合相关操作：会先把现有库另存为
+    <库名>.pre-restore-<时间>，再整库替换。需要 yes=True 明确确认。
+    """
+    log = log or (lambda m: None)
+    merged_dir = os.path.abspath(merged_dir)
+    if not _looks_like_merge_store(merged_dir):
+        raise RuntimeError("不是融合好的白板本地库目录：%s" % merged_dir)
+    if not yes:
+        raise RuntimeError("写入本机白板会替换当前本地库，需要确认（--yes）")
+    s = _default_live_store()
+    if not s:
+        raise RuntimeError("未检测到本机 Microsoft Whiteboard 本地库：请先安装官方白板并至少启动过一次")
+    if target:
+        base = _pack_base(s["package"], target)
+        name = resolve_store_name(base, s["name"], log)
+        dest = os.path.join(base, name)
+    else:
+        dest = s["path"]
+    lock = os.path.join(dest, "LOCK")
+    busy = False
+    if os.path.isfile(lock):
+        try:
+            with open(lock, "r+b"):
+                pass
+        except Exception:
+            busy = True
+    if busy and not force:
+        raise RuntimeError("本地库正在被白板应用使用（LOCK 被占用）：%s。"
+                           "请先完全退出 Microsoft Whiteboard，或加 --force 强制继续。" % dest)
+    with _phase(0.0, 1.0):
+        _prog(0.05, "savepoint")
+        log("目标库：%s" % dest)
+        if os.path.isdir(dest):
+            safety_copy(dest, log)
+        ensure_dir(dest)
+        _prog(0.35, "write")
+        try:
+            n, stuck = replace_store(merged_dir, dest, log)
+        except Exception:
+            raise
+        _prog(0.90, "recheck")
+        chk = read_leveldb(dest)
+        if not chk:
+            raise RuntimeError("写入后读不出数据，请用还原点回退：%s.pre-restore-*" % dest)
+        _prog(1.0, "done")
+        log("已写入 %d 个文件（旧文件未删掉 %d 个）" % (n, stuck))
+        return {"dest": dest, "files": n, "stuck": stuck, "keys": len(chk)}
 
 
 _WEIRD_CHARS = set(")*}{~@^<>|`\\")
@@ -2977,9 +3561,8 @@ def rebuild_archive_index(arc, log=None):
     return index
 
 
-# 合并两份存档（do_merge_archives）已在 2.3.0 移除。
-# 原因：本地库里没有“板列表”，也没有对象树的根，应用不会显示并进来的对象，
-# 所以“合并后两块板都出现”做不到。工具不再提供这一步，只做整库备份/还原/迁移。
+# 存档融合（2.3.0 曾因找不到“板列表”而移除；2.6.0 已重新实现，见文件前部第 5b 节与
+# merge_store / do_merge / apply_merged_store，命令行：mswb merge）。
 
 
 # =============================================================================
@@ -3233,6 +3816,34 @@ def cmd_restore(args):
         bad_total += r.get("bad", 0)
     print("若白板应用仍显示旧内容，请完全退出后重开。")
     return 1 if bad_total else 0
+
+
+def cmd_merge(args):
+    print("%s v%s — 存档融合" % (TOOL, VERSION))
+    res = do_merge(args.base, args.extra, out=args.out, log=lambda m: print("· " + m))
+    print("\n融合完成：")
+    print("  输出库：%s" % res["out"])
+    print("  键数：底库 %d + 待并入 %d → 输出 %d（新写入 %d 个键）"
+          % (res["keys_base"], res["keys_extra"], res["keys_out"], res["puts"]))
+    print("  改号对象：%d 个；图库卡片：%d 张；记录链节点：%d 个"
+          % (res["remapped"], res["cards"], len(res["records"])))
+    if res.get("skipped_row") is not None:
+        print("  已忽略待并入库里重复的底板行：%x" % res["skipped_row"])
+    if res.get("edge_conflicts"):
+        print("  （边冲突保留底库：%d 条）" % res["edge_conflicts"])
+    if args.apply:
+        if not args.yes:
+            print("\n未加 --yes，未写入本机白板。输出库在：%s" % res["out"])
+            return 1
+        r = apply_merged_store(res["out"], target=args.to, yes=True, force=args.force,
+                               log=lambda m: print("· " + m))
+        print("\n已写入本机白板：%s（%d 个文件）" % (r["dest"], r["files"]))
+        print("请完全退出并重新打开白板，图库应同时列出融合后的全部白板。")
+    else:
+        print("\n输出库已就绪：%s" % res["out"])
+        print("确认白板已退出后，可加 --apply --yes 写入本机（会先自动备份当前库），")
+        print("或把该目录整个复制到 LocalState\\SURFACE-159.50 下。")
+    return 0
 
 
 def cmd_mark(args):
@@ -3641,6 +4252,16 @@ def build_parser():
     p.add_argument("--yes", action="store_true", help="确认覆盖")
     p.add_argument("--force", action="store_true", help="本地库被占用时强制继续")
     p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser("merge", help="融合两份存档（并成一份，图库同时保留双方全部白板）")
+    p.add_argument("base", help="底库：本地库目录 / 备份存档 / 备份 zip / 迁移包")
+    p.add_argument("extra", help="待并入库：本地库目录 / 备份存档 / 备份 zip / 迁移包")
+    p.add_argument("-o", "--out", help="输出目录（默认 文档\\MSWB-存档\\MSWB-Merged-<时间>）")
+    p.add_argument("--apply", action="store_true", help="融合后写入本机白板（需 --yes，会先自动备份当前库）")
+    p.add_argument("--to", help="写入的目标包目录（默认本机对应包目录）")
+    p.add_argument("--yes", action="store_true", help="确认写入本机")
+    p.add_argument("--force", action="store_true", help="本地库被占用时强制继续")
+    p.set_defaults(func=cmd_merge)
 
     p = sub.add_parser("mark", help="创建还原点（记录当前数据状态）")
     p.add_argument("--to", help="包目录（默认本机 %LOCALAPPDATA%\\Packages）")
