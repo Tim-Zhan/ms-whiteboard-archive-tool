@@ -2,11 +2,11 @@
 
 English ｜ [简体中文](README.md) ｜ [Download Latest](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases/latest) ｜ [Usage Guide](docs/USAGE.en.md)
 
-Backup, verification, restore and cross-device migration tool for Microsoft Whiteboard (Windows desktop) local data.
+Backup, verification, restore, merge and cross-device migration tool for Microsoft Whiteboard (Windows desktop) local data.
 
-One `.exe`, double-click to run — no Python needed, no network access. The interface, built-in guide and documentation are available in English and 简体中文; the in-app "Guide" tab suggests the next step based on the current state and covers 13 scenarios.
+One `.exe`, double-click to run — no Python needed, no network access. The interface, built-in guide and documentation are available in English and 简体中文; the in-app "Guide" tab suggests the next step based on the current state and covers 14 scenarios.
 
-Version 2.5.2 ｜ [MIT License](LICENSE)
+Version 2.6.0 ｜ [MIT License](LICENSE)
 
 > For step-by-step instructions, see the **[Usage Guide docs/USAGE.en.md](docs/USAGE.en.md)** ([简体中文](docs/USAGE.md)).
 
@@ -44,6 +44,8 @@ English UI ([中文界面截图](README.md#界面截图)):
 
 ![Guide tab](docs/guide-en.png)
 
+![Merge Archives tab](docs/merge-en.png)
+
 ---
 
 ## Disclaimer
@@ -70,18 +72,13 @@ Verified versions: `Microsoft.Whiteboard 20.11214.5532.0` and `52.10201.5809.0`.
 - No code path in the app reads or writes `.whiteboard` files;
 - Whiteboard data exists in exactly two places: the **local app data folder** (LevelDB object store + image assets) and **Microsoft's cloud** (synced when the app is online).
 
-### 1.2 The only workable migration is a full-store snapshot
+### 1.2 A full-store snapshot is the unit of migration; since 2.6.0 two archives can be merged
 
-Because the app exposes no file-level entry, "export whiteboard data and import it back into the official app" can only be done store-wide: save the complete local data, and write the complete data back when needed. "Save Archive / Restore Archive / Export Migration Pack / Import Migration Pack" in this tool implement exactly that flow.
+Because the app exposes no file-level entry, "export whiteboard data and import it back into the official app" can only be done store-wide: save the complete local data, and write the complete data back when needed. "Save Archive / Restore Archive / Export Migration Pack / Import Migration Pack" implement exactly that flow.
 
-The tool **does not** provide "export a single whiteboard to a file and import it as a new whiteboard", because the app itself has no such entry:
+Since 2.6.0 the tool can also **merge** two local libraries of the same version (`20.11214.x`) into one ("Merge Archives" tab / `mswb merge`). The whiteboard list lives inside the `SURFACE-159.50` LevelDB store on two linked-list pages: the gallery row chain (page `0x1c63b4`, each row node is one gallery card) and the whiteboard record chain (page `0x1c6404`); every node points via 8-byte object IDs to its board's metadata, GUID, edit time and content objects. Merging takes one archive as the base, adds the objects unique to the other, moves every "same ID, different content" object to a fresh ID range (rewriting all pointers), and re-wires both chains. The merged gallery then lists every whiteboard from both sides and each opens with its own content (ink, text, ...) — verified against the official app offline.
 
-- All ~720,000 objects in the local store are flat records — there is no "whiteboard" object;
-- ~450,000 objects have parent pointers outside the store (~26,000 external parent nodes); there is no local "whiteboard tree" root;
-- `Settings\settings.dat`, once mounted, contains only two empty keys: `LocalState` / `RoamingState`;
-- The `properties` table in `LocalState\*.storage` has 0 rows.
-
-In other words, "how many whiteboards there are, what they are called, which objects belong to which" is not stored locally. See [6.1](#61-single-whiteboard-exportimport-is-not-supported).
+Limits: single-whiteboard export/import is still not supported (the app has no such entry); if both archives edited the same base whiteboard differently, Archive A (base) wins, and per-object merging of edits to one whiteboard is not attempted.
 
 ### 1.3 `.whiteboard` files belong to the web version
 
@@ -109,15 +106,28 @@ Double-click `MSWB存档工具.exe` to start. It opens on the Overview tab with 
 
 The status area shows: number and size of local stores, latest archive, number of restorable history versions, and the auto-backup status (Off / every N days, weekday or day of month with run time · keep N archives · last auto backup time) with an "Auto Backup Settings…" button.
 
+### Merge Two Archives (new in 2.6.0)
+
+The "Merge Archives" tab combines two independently used Whiteboard libraries (for example two PCs, or an older archive and the current library) into one:
+
+| Step | What it does |
+|---|---|
+| Pick Archive A (base) / Archive B (to merge in) | Each can be a backup archive folder or zip created by this tool, a migration pack (`.mswbpack`), or a `SURFACE-159.50` store folder under `LocalState` |
+| "Output to" | Where the merged library is written (leave empty for `Documents\MSWB-存档\MSWB-Merged-<time>`) |
+| "Start Merge" | Creates a new complete local library; neither input archive is modified. The log lists the merged gallery row chain, the number of remapped objects and the read-back verification |
+| "Write to Whiteboard…" | Saves the current library as `<store>.pre-restore-<timestamp>` first, then writes the merged library; reopen Whiteboard and the gallery lists all whiteboards from both sides |
+
+Command-line equivalent: `py mswb.py merge ARCHIVE_A ARCHIVE_B -o OUTDIR [--apply --yes]`.
+
 **Progress display**: Save Archive, Restore Archive, Export / Import Migration Pack, Restore History, Create Restore Point, Compatibility Check, pack / unpack, whiteboard rendering, export analysis and store dump all run in the background. The bottom status bar shows the current stage, file index and percentage in real time with a progress bar, reaching 100% on completion.
 
 **Pre-write backup is mandatory.** Every operation that modifies the local store (② Restore, ④ Import, ⑤ Restore History) first copies the whole store to `<store>.pre-restore-<timestamp>` and checks file counts; a mismatch aborts without modifying data. Restore operations themselves back up first, so you can roll back step by step.
 
-The other four tabs are advanced features: backup & restore details, local store analysis, whiteboard file inspection, and migration pack operations.
+The other five tabs cover the remaining features: Merge Archives, backup & restore details, local store analysis, whiteboard file inspection, and migration pack operations.
 
 ### Built-in Guide & Languages
 
-- **Guide tab**: the second tab "Guide" contains step-by-step instructions for 13 scenarios ([Quick Start](docs/USAGE.en.md#1-quick-start), [Save Archive](docs/USAGE.en.md#2-save-archive-routine-backup), [Restore an Archive](docs/USAGE.en.md#3-restore-an-archive), [Restore History](docs/USAGE.en.md#4-restore-history-roll-back), [Create a Restore Point](docs/USAGE.en.md#5-create-a-restore-point), [Auto Backup & Retention](docs/USAGE.en.md#6-auto-backup--retention), [Export Migration Pack](docs/USAGE.en.md#7-export-migration-pack-source-pc), [Import Migration Pack](docs/USAGE.en.md#8-import-migration-pack-target-pc), [Reinstall / Uninstall / New PC](docs/USAGE.en.md#9-reinstall--uninstall--new-pc), [App Upgrade & Downgrade](docs/USAGE.en.md#10-app-upgrade--downgrade), [Status & Troubleshooting](docs/USAGE.en.md#11-status--troubleshooting), [FAQ](docs/USAGE.en.md#12-faq), [Scope, Limits & Safety](docs/USAGE.en.md#13-scope-limits--safety)). The top of the page diagnoses the current state, suggests the next step, and runs the matching action with one click.
+- **Guide tab**: the second tab "Guide" contains step-by-step instructions for 14 scenarios ([Quick Start](docs/USAGE.en.md#1-quick-start), [Save Archive](docs/USAGE.en.md#2-save-archive-routine-backup), [Restore an Archive](docs/USAGE.en.md#3-restore-an-archive), [Restore History](docs/USAGE.en.md#4-restore-history-roll-back), [Create a Restore Point](docs/USAGE.en.md#5-create-a-restore-point), [Auto Backup & Retention](docs/USAGE.en.md#6-auto-backup--retention), [Export Migration Pack](docs/USAGE.en.md#7-export-migration-pack-source-pc), [Import Migration Pack](docs/USAGE.en.md#8-import-migration-pack-target-pc), [Merge Two Archives](docs/USAGE.en.md#14-merge-two-archives), [Reinstall / Uninstall / New PC](docs/USAGE.en.md#9-reinstall--uninstall--new-pc), [App Upgrade & Downgrade](docs/USAGE.en.md#10-app-upgrade--downgrade), [Status & Troubleshooting](docs/USAGE.en.md#11-status--troubleshooting), [FAQ](docs/USAGE.en.md#12-faq), [Scope, Limits & Safety](docs/USAGE.en.md#13-scope-limits--safety)). The top of the page diagnoses the current state, suggests the next step, and runs the matching action with one click.
 - **Status advice**: the Overview status area also suggests the next step for the current situation (e.g. "no archive yet → save one first", "the app is running → close it before writing").
 - **Languages**: the interface supports English / 简体中文, picked from the system language on first launch; the drop-down at the top right switches at any time and remembers the choice (`%LOCALAPPDATA%\MSWB-ArchiveTool\lang.txt`). Command-line output from `doctor` / `check` / `info`, etc. follows the selected language too.
 - **Documentation**: [README.en.md](README.en.md) / [README.md](README.md) and [docs/USAGE.en.md](docs/USAGE.en.md) / [docs/USAGE.md](docs/USAGE.md) are provided in both languages.
@@ -146,6 +156,7 @@ py mswb.py rollback --list
 py mswb.py pack    "D:\whiteboard-backup\MSWB-Backup-20261212-231910" -o D:\wb.mswbpack
 py mswb.py unpack  D:\wb.mswbpack -o D:\wb-unpacked
 py mswb.py restore "D:\wb-unpacked\MSWB-Backup-20261212-231910" --yes
+py mswb.py merge   "D:\ArchiveA" "D:\ArchiveB" -o D:\merged --apply --yes
 ```
 
 See [8. Command-Line Reference](#8-command-line-reference) for the complete list.
@@ -160,6 +171,7 @@ See [8. Command-Line Reference](#8-command-line-reference) for the complete list
 | Scheduled auto backup / retention | Supported | Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup` runs a backup every 1–365 days, every 1–52 weeks on a weekday, or every 1–12 months on day 1–28; after each backup the oldest archives beyond the keep limit are removed (default 10, 0 = unlimited), and the archive just created is never removed |
 | Operation progress display | Supported | Save, restore, export / import, restore history, create restore point, compatibility check, pack / unpack, whiteboard rendering, export analysis and store dump run in the background; the bottom status bar and progress bar show the stage, file index and percentage live |
 | Migration pack pack / unpack | Supported | Compresses the whole archive into one `.mswbpack` (an ~80 MB archive becomes ~24 MB); unpacking verifies every file and rejects entries with absolute paths or `../` |
+| Merge two archives | Supported | Two same-version (20.11214.x) local stores → one: object union + remap of colliding objects + re-wiring of the gallery row chain and record chain; only a new library is written, inputs untouched; verified in the official app: the gallery lists all whiteboards from both sides and each opens with its own content |
 | Automatic pre-write backup | Mandatory | Before any write, current data is saved as `<store>.pre-restore-<timestamp>` and file counts are checked; a mismatch aborts without touching data |
 | Restore History (⑤) | Supported | Lists points in time saved before each write; picking one restores the whole store and verifies every file; current data is backed up first again, so you can step back repeatedly |
 | Automatic backup point detection | Supported | Recognizes `<store>.pre-restore-*`, `.bak-*`, `.rollback-*`, `.failed-*`; backups made for the main and Optimized packages in one operation are merged into one point; manual restore points are marked separately |
@@ -242,15 +254,17 @@ Within this range and in later minor upgrades, the tool keeps working as long as
 
 ### 6.1 Single-whiteboard export/import is not supported
 
-The app's local store is a flat object store without a whiteboard list. Evidence in [1.2](#12-the-only-workable-migration-is-a-full-store-snapshot): key lengths are only 8 / 24 / 26 bytes and there is no "whiteboard" object; object parent pointers point outside the store and there is no local tree root; neither `settings.dat` nor `*.storage` holds whiteboard records.
+The app's local data is one LevelDB object store: each whiteboard's objects cross-reference library-level structures, indices and chains (gallery row chain, whiteboard record chain), and the app offers no single-whiteboard export/import entry. A single whiteboard therefore cannot be exported to a file and imported back. To keep the original content across devices use whole-store replacement (**③ Export Migration Pack → ④ Import Migration Pack**); to combine the whiteboards of two archives into one, use the merge feature in [6.2](#62-merging-two-archives-supported-since-260).
 
-So "how many whiteboards there are, what they are called, which objects belong to which" does not exist locally. Adding objects to the store only lets the app render what it recognizes; it cannot create a second whiteboard out of thin air. That is how the app organizes its data, not a matter of implementation effort.
+### 6.2 Merging two archives (supported since 2.6.0)
 
-To keep the original whiteboard content across devices, the only path is whole-store replacement: **③ Export Migration Pack → ④ Import Migration Pack**.
+The "Merge Archives" tab / `mswb merge` combines two independently used archives into one. In the merged library, the Microsoft Whiteboard gallery lists all whiteboards from both sides, each with its original content (ink, text, ...), openable and editable.
 
-### 6.2 Merging archives is not supported
-
-For the same reason as 6.1, merged objects would not be recognized as separate whiteboards. The feature was **removed in 2.3.0**: the UI entry, `merge` subcommand and `restore --keep-existing/--prefer` options were all deleted.
+- **Inputs**: backup archive folder / zip, migration pack `.mswbpack`, or a `SURFACE-159.50` store folder under `LocalState`; neither input is modified.
+- **Requirement**: both archives must come from the same Whiteboard version (`20.11214.x`); an older-format store is rejected with an error.
+- **Rules**: Archive A is the base and objects unique to Archive B are added; objects that share an ID with the base but differ in content (random GUIDs, chain pointers, timestamps, ...) are moved to a fresh ID range with every pointer rewritten; then the gallery row chain and the record chain are re-wired. B's duplicate copy of the base-board row (created when B migrated the base library) is not linked into the gallery, so no duplicate base card appears.
+- **Limit**: if both sides edited the same base whiteboard differently, Archive A (base) wins; per-object merging of edits to one whiteboard is not attempted.
+- **Writing to this PC**: as with restore, the current library is first saved as `<store>.pre-restore-<timestamp>` and then replaced, so "⑤ Restore History" can always roll back.
 
 ### 6.3 SVG cannot be converted to editable ink
 
@@ -289,6 +303,7 @@ MSWB-Backup-20261212-231910/
 | `verify ARCHIVE` | Verify an archive (folder or zip) |
 | `list ARCHIVE` | List archive contents |
 | `restore ARCHIVE [--to DIR] --yes [--force] [--as NAME]` | Restore (whole-store replacement); follows the app's current store name by default, `--as` forces a name |
+| `merge A B [-o DIR] [--apply --yes] [--to DIR] [--force]` | Merge two archives: A base, B merged in (each a backup archive / zip / migration pack / store folder); `--apply --yes` writes the result to this PC after backing up the current library |
 | `mark [--to DIR]` | Create a restore point (copies the whole store to `<store>.rollback-<timestamp>`) |
 | `rollback [TIMESTAMP] [--list] [--yes] [--force] [--to DIR]` | Restore History; timestamps accept prefix matching (e.g. `20261213`), omitted means the latest |
 | `pack ARCHIVE -o X.mswbpack` | Export a migration pack |
@@ -371,6 +386,7 @@ MSWB-存档工具/
 
 Installers for every version are on [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases).
 
+- **2.6.0** | 2026-12-19 — Added "Merge Archives": combine two independent local libraries into one; the merged gallery lists every whiteboard from both sides and each opens with its own ink / text content (verified offline in the official app). New "Merge Archives" tab (English / 简体中文), a 14th built-in guide scenario, and the `merge` command (inputs: backup archive / zip / migration pack / store folder; `--apply --yes` writes to this PC with an automatic backup). Outdated "merging is not supported" texts on the Overview page and in the docs were updated.
 - **2.5.2** | 2026-12-19 — Auto-backup schedule is now in days, weeks or months: hourly mode is removed; choose every N days, every N weeks on a weekday, or every N months on day 1–28, each with a run time. Existing hourly settings are migrated to daily on load.
 - **2.5.1** | 2026-12-19 — Documentation and wording cleanup: the English and Chinese READMEs, the usage guide and in-app messages are now written for users; the English README gained navigation, a table of contents and links, and uses English UI screenshots.
 - **2.5.0** | 2026-12-19 — Added progress display: Save / Restore Archive, export / import migration pack, Restore History, Create Restore Point, Compatibility Check, pack / unpack, whiteboard rendering and exports now show the current stage, file index and percentage at the bottom. Added scheduled auto backup and retention: in "Auto Backup Settings…" choose daily at a set time or every 1–23 hours; Windows Task Scheduler runs a full backup in the background and keeps only the latest N archives (default 10, 0 = unlimited; the archive just created is kept). The Guide gained an "Auto Backup & Retention" scenario (13 in total).
