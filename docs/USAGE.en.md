@@ -384,14 +384,15 @@ See the "Command-line reference" in the README, or run py mswb.py --help.
 1. Open the "Merge Archives" tab.
 2. Pick "Archive A (base)" and "Archive B (to merge in)": a backup archive folder or `.zip` created by this tool ("Folder…" / "Zip/Pack…"), a migration pack `.mswbpack` ("Zip/Pack…"), or a `SURFACE-159.50` store folder under `LocalState` ("Folder…").
 3. "Output to" can stay empty (default `Documents\MSWB-存档\MSWB-Merged-<time>`) or point to an empty folder.
-4. Click "Start Merge" and wait. The log lists: both archive locations, the number of remapped objects, B's row chain, the skipped duplicate base row, the merged row chain (that is the gallery card count) and record chain, and the read-back verification.
+4. Click "Start Merge" and wait. The log lists: both archive locations, how many low-ID collisions inside the gallery-card dependency graph were isolated, the number of remapped objects, B's and the merged row chain (that is the gallery card count) and record chain, and the read-back verification. If B's first row is the same row object as one already on A's row chain, an extra line notes that the base version is kept and no duplicate card is linked.
 5. When "Merge complete" appears, the output folder holds a complete new local library; neither input archive was modified.
 6. Make sure Microsoft Whiteboard is closed, click "Write to Whiteboard…" and confirm. The current library is saved as `<store>.pre-restore-<timestamp>` first, then replaced by the merged library.
 7. Open Microsoft Whiteboard: the gallery lists all whiteboards from both sides, and each opens with its own content.
 
 ### Reading the result
 · "Merged row chain … (N cards)" — N is the gallery card count after merging (including the shared base whiteboard).
-· "Remapped objects" are objects that shared an ID but differed in content (random GUIDs, chain pointers, timestamps, ...); they were moved to a fresh ID range with every pointer rewritten.
+· "Remapped objects" are objects that shared an ID but differed in content (random GUIDs, chain pointers, timestamps, ...); they were moved to a fresh ID range with every pointer rewritten. Among them, low-ID objects in B's card dependency closure that collide with A (e.g. a B row node sharing an ID with an A record-page node) are forcibly isolated and reported separately as low-ID collisions.
+· B's 26-byte store-level edges are not merged (since v2.6.2); only objects and 24-byte indices are. Writing B's edges into the merged library made Whiteboard crash on launch.
 · Each whiteboard keeps its own "last edited" time; the base card comes from Archive A.
 
 ### Command line
