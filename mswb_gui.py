@@ -11,8 +11,10 @@ mswb_gui.py — MSWB 存档工具 图形界面
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -355,6 +357,8 @@ class App(tk.Tk):
                       self.quick_rollback, 2, 0, "#8a3b3b")
         self._big_btn(grid, T("action.mark"), T("ov.b6.desc"),
                       self.quick_mark, 2, 1, "#4a5568")
+        self._big_btn(grid, T("action.merge"), T("ov.b7.desc"),
+                      self.quick_merge, 3, 0, "#0e7490", colspan=2)
 
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(14, 0))
@@ -945,6 +949,77 @@ class App(tk.Tk):
         lb.bind("<Double-Button-1>", lambda e: ok())
         top.wait_window()
         return picked["i"]
+
+    def quick_merge(self):
+        """傻瓜式融合：当前本机白板数据（自动快照作底库） + 另一份存档 → 询问是否立即写入本机。"""
+        store = mswb._default_live_store()
+        if not store:
+            messagebox.showinfo(T("merge.q.no_store.title"), T("merge.q.no_store.msg"))
+            return
+        src = messagebox.askyesnocancel(T("merge.q.pick.title"), T("merge.q.pick.msg"))
+        if src is None:
+            return
+        if src:
+            p = filedialog.askopenfilename(
+                title=T("merge.q.dlg.file"),
+                filetypes=[(T("import.ft.mswbpack"), "*.mswbpack"),
+                           (T("import.ft.zip"), "*.zip"),
+                           (T("merge.ft.man"), "manifest.json"),
+                           (T("import.ft.all"), "*.*")])
+            if p and os.path.basename(p).lower() == "manifest.json":
+                p = os.path.dirname(p)
+        else:
+            p = filedialog.askdirectory(title=T("merge.q.dlg.dir"))
+        if not p:
+            return
+        if os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(store["path"])):
+            messagebox.showinfo(T("dlg.ok"), T("merge.tip.same"))
+            return
+        if not messagebox.askyesno(T("merge.q.confirm.title"),
+                                   T("merge.q.confirm.msg", extra=p)):
+            return
+
+        def job(log):
+            log(T("merge.q.log.base", path=store["path"]))
+            tmp = tempfile.mkdtemp(prefix="mswb_base_")
+            base = os.path.join(tmp, "base")
+            try:
+                shutil.copytree(store["path"], base,
+                                ignore=shutil.ignore_patterns("LOCK", "LOG", "LOG.OLD"))
+                return mswb.do_merge(base, p, out=None, log=log)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+        def done(r):
+            self.refresh_quick()
+            try:
+                self.var_merge_out.set(r["out"])
+                self.lbl_merge_res.configure(text=T("merge.res", path=r["out"], cards=r["cards"],
+                                                     remapped=r["remapped"], puts=r["puts"]))
+            except Exception:  # noqa: BLE001
+                pass
+            self.w(T("merge.done.log", path=r["out"], cards=r["cards"], remapped=r["remapped"]))
+            if messagebox.askyesno(T("merge.q.apply.title"),
+                                   T("merge.q.apply.msg", path=r["out"], cards=r["cards"])):
+                self._quick_merge_apply(r["out"])
+
+        self.run(job, T("merge.run"), done)
+
+    def _quick_merge_apply(self, merged_dir):
+        if not self._ensure_closed():
+            return
+        if not messagebox.askyesno(T("merge.apply.title"), T("merge.apply.msg", path=merged_dir)):
+            return
+
+        def job(log):
+            return mswb.apply_merged_store(merged_dir, yes=True, log=log)
+
+        def done(r):
+            self.refresh_quick()
+            messagebox.showinfo(T("merge.apply.ok_title"),
+                                T("merge.apply.ok_msg", dest=r["dest"], files=r["files"]))
+
+        self.run(job, T("merge.apply.run"), done)
 
     def quick_mark(self):
         if whiteboard_running():
