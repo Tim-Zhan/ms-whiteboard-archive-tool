@@ -58,7 +58,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
