@@ -6,7 +6,7 @@ Backup, verification, restore and cross-device migration tool for Microsoft Whit
 
 One `.exe`, double-click to run — no Python needed, no network access. The interface, built-in guide and documentation are available in English and 简体中文; the in-app "Guide" tab suggests the next step based on the current state and covers 13 scenarios.
 
-Version 2.5.1 ｜ [MIT License](LICENSE)
+Version 2.5.2 ｜ [MIT License](LICENSE)
 
 > For step-by-step instructions, see the **[Usage Guide docs/USAGE.en.md](docs/USAGE.en.md)** ([简体中文](docs/USAGE.md)).
 
@@ -105,9 +105,9 @@ Double-click `MSWB存档工具.exe` to start. It opens on the Overview tab with 
 | **④ Import Migration Pack** | Target PC | Pick a `.mswbpack`, `.zip` or archive folder → unpack and verify every file → close the app → write to this PC |
 | **⑤ Restore History** | When a write result is not as expected | Lists automatic pre-write backups → pick a time point → close the app → back up current data again → replace the store → verify every file |
 | **⑥ Create Restore Point** | Before major changes | Immediately copies the current store to `<store>.rollback-<timestamp>`; restorable from ⑤ |
-| **Auto backup** | Regular unattended archiving | Enable in "Auto Backup Settings…": Windows Task Scheduler runs a full backup in the background daily at a chosen time or every N hours (1–23); set "archives to keep" (default 10, 0 = unlimited) and the oldest excess archives are pruned after every backup |
+| **Auto backup** | Regular unattended archiving | Enable in "Auto Backup Settings…": Windows Task Scheduler runs a full backup in the background on a chosen schedule — every N days (1–365), every N weeks (1–52) on a weekday, or every N months (1–12) on day 1–28 — at a set time; set "archives to keep" (default 10, 0 = unlimited) and the oldest excess archives are pruned after every backup |
 
-The status area shows: number and size of local stores, latest archive, number of restorable history versions, and the auto-backup status (Off / daily or every N hours · keep N archives · last auto backup time) with an "Auto Backup Settings…" button.
+The status area shows: number and size of local stores, latest archive, number of restorable history versions, and the auto-backup status (Off / every N days, weekday or day of month with run time · keep N archives · last auto backup time) with an "Auto Backup Settings…" button.
 
 **Progress display**: Save Archive, Restore Archive, Export / Import Migration Pack, Restore History, Create Restore Point, Compatibility Check, pack / unpack, whiteboard rendering, export analysis and store dump all run in the background. The bottom status bar shows the current stage, file index and percentage in real time with a progress bar, reaching 100% on completion.
 
@@ -124,7 +124,11 @@ The other four tabs are advanced features: backup & restore details, local store
 
 ### Auto Backup & Retention
 
-- **Scheduled auto backup**: tick "Enable scheduled auto backup" in "Auto Backup Settings…" on the Overview tab and choose "Daily at HH:MM" or "Every N hours (1–23)". Saving registers the Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup`, which runs a full backup silently in the background at the scheduled time (same content as ① Save Archive: stores + manifest + zip), even when this app window is closed.
+- **Scheduled auto backup**: tick "Enable scheduled auto backup" in "Auto Backup Settings…" on the Overview tab, then choose the interval and run time (HH:MM):
+  - **Daily**: every N days (1–365; 1 = every day);
+  - **Weekly**: every N weeks (1–52) on a weekday (Monday–Sunday);
+  - **Monthly**: every N months (1–12) on day D (1–28, so the day exists in every month).
+  Saving registers the Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup`, which runs a full backup silently in the background at the scheduled time (same content as ① Save Archive: stores + manifest + zip), even when this app window is closed.
 - **Retention count**: the same dialog sets "maximum archives to keep" (default 10, range 0–999, 0 = unlimited). The rule applies to both manual and automatic backups: after each successful backup only the latest N archives are kept (folder and same-named zip count as one) and older ones are removed; the archive just created is always protected.
 - **Where settings live**: `%LOCALAPPDATA%\MSWB-ArchiveTool\settings.json` (shared with the UI language); the auto-backup log is `auto-backup.log` in the same folder. Turning the switch off and saving removes the scheduled task without deleting existing archives; if you move the program folder, save the settings again so the task points to the new path.
 
@@ -153,7 +157,7 @@ See [8. Command-Line Reference](#8-command-line-reference) for the complete list
 | Capability | Status | What it means for you |
 |---|---|---|
 | Full-store backup / verify / restore | Supported | SHA-256 per file, plus a check that the index file `index.json` exists and is readable |
-| Scheduled auto backup / retention | Supported | Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup` runs a backup daily at a set time or every 1–23 hours; after each backup the oldest archives beyond the keep limit are removed (default 10, 0 = unlimited), and the archive just created is never removed |
+| Scheduled auto backup / retention | Supported | Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup` runs a backup every 1–365 days, every 1–52 weeks on a weekday, or every 1–12 months on day 1–28; after each backup the oldest archives beyond the keep limit are removed (default 10, 0 = unlimited), and the archive just created is never removed |
 | Operation progress display | Supported | Save, restore, export / import, restore history, create restore point, compatibility check, pack / unpack, whiteboard rendering, export analysis and store dump run in the background; the bottom status bar and progress bar show the stage, file index and percentage live |
 | Migration pack pack / unpack | Supported | Compresses the whole archive into one `.mswbpack` (an ~80 MB archive becomes ~24 MB); unpacking verifies every file and rejects entries with absolute paths or `../` |
 | Automatic pre-write backup | Mandatory | Before any write, current data is saved as `<store>.pre-restore-<timestamp>` and file counts are checked; a mismatch aborts without touching data |
@@ -367,6 +371,7 @@ MSWB-存档工具/
 
 Installers for every version are on [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases).
 
+- **2.5.2** | 2026-12-19 — Auto-backup schedule is now in days, weeks or months: hourly mode is removed; choose every N days, every N weeks on a weekday, or every N months on day 1–28, each with a run time. Existing hourly settings are migrated to daily on load.
 - **2.5.1** | 2026-12-19 — Documentation and wording cleanup: the English and Chinese READMEs, the usage guide and in-app messages are now written for users; the English README gained navigation, a table of contents and links, and uses English UI screenshots.
 - **2.5.0** | 2026-12-19 — Added progress display: Save / Restore Archive, export / import migration pack, Restore History, Create Restore Point, Compatibility Check, pack / unpack, whiteboard rendering and exports now show the current stage, file index and percentage at the bottom. Added scheduled auto backup and retention: in "Auto Backup Settings…" choose daily at a set time or every 1–23 hours; Windows Task Scheduler runs a full backup in the background and keeps only the latest N archives (default 10, 0 = unlimited; the archive just created is kept). The Guide gained an "Auto Backup & Retention" scenario (13 in total).
 - **2.4.0** | 2026-12-19 — Added the in-app "Guide" tab with step-by-step instructions for 13 scenarios, state-based diagnosis and one-click next steps; the Overview status area also suggests the next step; the interface switches between English and 简体中文 live and remembers the choice (auto-selected from the system language on first launch); command-line output follows the UI language; added the English README and the bilingual usage guide.
