@@ -38,6 +38,7 @@ mswb.py — Microsoft Whiteboard 白板存档工具（核心库 + 命令行）
 
 import argparse
 import base64
+import contextlib
 import ctypes
 import glob
 import gzip
@@ -50,13 +51,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -72,6 +74,242 @@ if hasattr(sys.stdout, "reconfigure"):
 # =============================================================================
 # 0. 通用工具
 # =============================================================================
+# 细粒度进度：核心操作通过 _prog(0..1, stage, i, n) 上报，GUI 在工作线程中
+# 用 progress_reporter(cb) 设置回调，把阶段与百分比显示在进度条上。
+_PROGRESS = threading.local()
+SETTINGS_DIR_NAME = "MSWB-ArchiveTool"
+SETTINGS_FILE_NAME = "settings.json"
+AUTO_TASK_NAME = "MSWB-ArchiveTool-AutoBackup"
+DEFAULT_KEEP = 10
+
+
+@contextlib.contextmanager
+def progress_reporter(cb):
+    """在当前线程内设置细粒度进度回调 cb(fraction, stage, i, n)。"""
+    old_cb = getattr(_PROGRESS, "cb", None)
+    old_stack = getattr(_PROGRESS, "stack", None)
+    old_last = getattr(_PROGRESS, "last", None)
+    _PROGRESS.cb = cb
+    _PROGRESS.stack = [(0.0, 1.0)]
+    _PROGRESS.last = None
+    try:
+        yield
+    finally:
+        _PROGRESS.cb = old_cb
+        _PROGRESS.stack = old_stack
+        _PROGRESS.last = old_last
+
+
+@contextlib.contextmanager
+def _phase(start, end):
+    """把内部上报的 0..1 进度映射到外层进度区间的 [start, end]。"""
+    stack = getattr(_PROGRESS, "stack", None)
+    if not stack:
+        yield
+        return
+    p0, p1 = stack[-1]
+    stack.append((p0 + (p1 - p0) * start, p0 + (p1 - p0) * end))
+    try:
+        yield
+    finally:
+        stack.pop()
+
+
+def _prog(frac, stage, i=0, n=0):
+    """上报进度；回调缺失或异常时静默忽略，绝不影响主流程。"""
+    cb = getattr(_PROGRESS, "cb", None)
+    if cb is None:
+        return
+    try:
+        frac = max(0.0, min(1.0, float(frac)))
+        stack = getattr(_PROGRESS, "stack", None) or [(0.0, 1.0)]
+        p0, p1 = stack[-1]
+        f = p0 + (p1 - p0) * frac
+        key = (stage, int(f * 200))     # 每 0.5% 最多上报一次，避免几十万次入队
+        if getattr(_PROGRESS, "last", None) == key:
+            return
+        _PROGRESS.last = key
+        cb(f, stage, i, n)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def settings_path():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, SETTINGS_DIR_NAME, SETTINGS_FILE_NAME)
+
+
+def default_settings():
+    return {"auto_enabled": False, "schedule_mode": "daily", "schedule_time": "12:00",
+            "interval_hours": 24, "keep_max": DEFAULT_KEEP, "last_auto": ""}
+
+
+def _sanitize_settings(d):
+    out = default_settings()
+    if not isinstance(d, dict):
+        return out
+    if isinstance(d.get("auto_enabled"), bool):
+        out["auto_enabled"] = d["auto_enabled"]
+    if d.get("schedule_mode") in ("daily", "hourly"):
+        out["schedule_mode"] = d["schedule_mode"]
+    t = d.get("schedule_time")
+    if isinstance(t, str) and re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
+        out["schedule_time"] = t
+    try:
+        hrs = int(d.get("interval_hours"))
+        if 1 <= hrs <= 23:
+            out["interval_hours"] = hrs
+    except (TypeError, ValueError):
+        pass
+    try:
+        km = int(d.get("keep_max"))
+        if 0 <= km <= 999:
+            out["keep_max"] = km
+    except (TypeError, ValueError):
+        pass
+    if isinstance(d.get("last_auto"), str):
+        out["last_auto"] = d["last_auto"]
+    return out
+
+
+def load_settings():
+    """读取用户设置（语言、自动备份、保留数量）；缺失或损坏时回退默认值。"""
+    try:
+        with open(settings_path(), encoding="utf-8") as f:
+            return _sanitize_settings(json.load(f))
+    except (OSError, ValueError):
+        return default_settings()
+
+
+def save_settings(patch=None):
+    """合并保存设置；保留 settings.json 中其它模块写入的字段（如界面语言 lang）。"""
+    raw = {}
+    try:
+        with open(settings_path(), encoding="utf-8") as f:
+            old = json.load(f)
+        if isinstance(old, dict):
+            raw.update(old)
+    except (OSError, ValueError):
+        pass
+    merged = dict(raw)
+    if isinstance(patch, dict):
+        merged.update(patch)
+    clean = _sanitize_settings(merged)
+    out = dict(merged)
+    for k, v in clean.items():
+        out[k] = v
+    p = settings_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
+    return clean
+
+
+def list_archives(out_root=None):
+    """列出输出目录里的存档（目录与同名 zip 合为一项），按名称（即时间戳）从新到旧。"""
+    out_root = out_root or default_out_dir()
+    groups = {}
+    if not out_root or not os.path.isdir(out_root):
+        return []
+    try:
+        names = os.listdir(out_root)
+    except OSError:
+        return []
+    for n in names:
+        low = n.lower()
+        is_zip = low.endswith(".zip")
+        stem = n[:-4] if is_zip else n
+        if not stem.lower().startswith(ARCHIVE_TAG.lower() + "-"):
+            continue
+        p = os.path.join(out_root, n)
+        if is_zip:
+            if not os.path.isfile(p):
+                continue
+        elif not os.path.isdir(p):
+            continue
+        g = groups.setdefault(stem, {"name": stem, "dir": None, "zip": None, "mtime": 0})
+        if is_zip:
+            g["zip"] = p
+        else:
+            g["dir"] = p
+        try:
+            g["mtime"] = max(g["mtime"], int(os.stat(p).st_mtime))
+        except OSError:
+            pass
+    def _key(g):
+        m = re.match(r"^%s-(\d{8}-\d{6})(?:-(\d+))?$" % re.escape(ARCHIVE_TAG), g["name"], re.I)
+        if m:
+            return (m.group(1), int(m.group(2) or 1))
+        return ("", 0)
+
+    return sorted(groups.values(), key=_key, reverse=True)
+
+
+def prune_archives(out_root=None, keep=None, log=None, protect=None):
+    """只保留最新的 keep 份存档，其余（目录与同名 zip）一并删除；keep<=0 表示不限制。
+
+    protect 指定的存档（通常是刚创建的那一份）永远不会被删除。
+    """
+    out_root = out_root or default_out_dir()
+    if keep is None:
+        keep = load_settings().get("keep_max", DEFAULT_KEEP)
+    try:
+        keep = int(keep)
+    except (TypeError, ValueError):
+        keep = DEFAULT_KEEP
+    if keep <= 0:
+        return []
+    log = log or (lambda m: None)
+    prot = os.path.normcase(os.path.abspath(protect)) if protect else None
+    removed = []
+    kept = 0
+    for a in list_archives(out_root):
+        paths = [p for p in (a["dir"], a["zip"]) if p]
+        if prot and any(os.path.normcase(os.path.abspath(p)) == prot for p in paths):
+            kept += 1
+            continue
+        if kept < keep:
+            kept += 1
+            continue
+        ok = True
+        for p in paths:
+            try:
+                if os.path.isdir(p):
+                    shutil.rmtree(p)
+                else:
+                    os.remove(p)
+            except OSError as e:
+                ok = False
+                log("! 无法删除旧存档 %s（%s）" % (p, e))
+        if ok:
+            removed.append(a["name"])
+    if removed:
+        log("保留策略：最多保留 %d 份存档，已清理最旧的 %d 份（%s）"
+            % (keep, len(removed), "、".join(removed[:5])))
+    return removed
+
+
+def auto_backup_log_path():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, SETTINGS_DIR_NAME, "auto-backup.log")
+
+
+def run_auto_backup(progress=None, keep=None):
+    """按当前设置执行一次自动备份并应用保留数量，返回结果字典。"""
+    log = progress or (lambda m: None)
+    s = load_settings()
+    keep_val = s.get("keep_max", DEFAULT_KEEP) if keep is None else keep
+    arc, zpath, idx = do_backup(make_zip=True, progress=log, keep_max=keep_val)
+    when = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        save_settings({"last_auto": when})
+    except OSError:
+        pass
+    return {"arc": arc, "zip": zpath, "files": idx.get("files", 0),
+            "bytes": idx.get("bytes", 0), "when": when, "keep_max": keep_val}
+
 def human_size(n):
     n = float(n)
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -327,7 +565,9 @@ def doctor(progress=None, lang="zh-CN"):
             "并将以下信息提交至项目 issue",
             "No local store folder found: this version may have changed where or how data is "
             "stored. Do not back up or overwrite; report the information below as a project issue"))
-    for s in stores:
+    ndoc = len(stores) or 1
+    for di, s in enumerate(stores, 1):
+        _prog((di - 0.5) / ndoc, "check", di, ndoc)
         log(tr("检查 %s / %s …", "Checking %s / %s …") % (s["package"], s["name"]))
         item = {"package": s["package"], "name": s["name"], "path": s["path"],
                 "files": len([f for f in os.listdir(s["path"])
@@ -383,6 +623,7 @@ def doctor(progress=None, lang="zh-CN"):
                 "%s does not follow the SURFACE-* naming rule and was recognized by the "
                 "fallback rule; confirm it really is a Whiteboard local store" % s["name"]))
         res["stores"].append(item)
+    _prog(1.0, "done")
     return res
 
 
@@ -598,7 +839,20 @@ def read_leveldb(dbdir, with_seq=False):
         # 只读 MANIFEST 里仍然有效的表文件：磁盘上残留的过期/未入清单的 .ldb 不参与读取
         live = mst.get("live_files") or set()
         files = [f for f in files if _file_no(f) in live]
+    log_min = mst["log_number"] if mst else None
+    prev = mst["prev_log_number"] if mst else 0
+    log_files = []
+    for name in sorted(f for f in os.listdir(dbdir) if f.lower().endswith(".log")):
+        if mst:
+            no = _file_no(name)
+            if no < log_min and no != prev:
+                continue        # 过期日志：应用不会重放，读它只会把已删除的旧对象读回来
+        log_files.append(name)
+    total = len(files) + len(log_files) or 1
+    step = 0
     for name in files:
+        step += 1
+        _prog(step / total, "read", step, total)
         p = os.path.join(dbdir, name)
         try:
             for ik, v in iter_sstable(p):
@@ -610,13 +864,9 @@ def read_leveldb(dbdir, with_seq=False):
                     best[uk] = (seq, typ, v)
         except Exception:
             continue
-    log_min = mst["log_number"] if mst else None
-    prev = mst["prev_log_number"] if mst else 0
-    for name in sorted(f for f in os.listdir(dbdir) if f.lower().endswith(".log")):
-        if mst:
-            no = _file_no(name)
-            if no < log_min and no != prev:
-                continue        # 过期日志：应用不会重放，读它只会把已删除的旧对象读回来
+    for name in log_files:
+        step += 1
+        _prog(step / total, "read", step, total)
         p = os.path.join(dbdir, name)
         try:
             recs, _clean = _log_read(p)
@@ -1481,6 +1731,7 @@ def classify_board_file(path, lang="zh-CN"):
         "texts": [],
     }
     ev = res["evidence"]
+    _prog(0.05, "analyze")
     try:
         with open(path, "rb") as f:
             head = f.read(4)
@@ -1518,6 +1769,7 @@ def classify_board_file(path, lang="zh-CN"):
         return res
 
     d = wb.data
+    _prog(0.35, "analyze")
     res["container_id"] = d.get("id")
     ents = wb.entries()
     res["entries"] = len(ents)
@@ -1560,6 +1812,7 @@ def classify_board_file(path, lang="zh-CN"):
 
     if res["snapshot"]:
         total, _types = wb.stats()
+        _prog(0.75, "analyze")
         res["nodes"] = total
         res["canvas_items"] = len(wb.canvas_items())
         ev.append(tr("树节点：%d；boardItems 一级对象：%d",
@@ -1610,6 +1863,7 @@ def classify_board_file(path, lang="zh-CN"):
     else:
         res["verdict"] = "synthetic"
     res["verdict_text"] = vt[res["verdict"]]
+    _prog(1.0, "done")
     return res
 
 
@@ -1633,15 +1887,16 @@ def _collect_store_files(store_dir):
 
 
 def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
-              progress=None, include_documents=True):
+              progress=None, include_documents=True, keep_max=None):
     """创建一份完整备份，返回 (归档目录, 压缩包路径或 None, index 字典)。
 
     任一文件复制失败、没有本地库、存档名冲突等情况都会清理本次已写入的内容并报错，
-    不保留不完整的存档。
+    不保留不完整的存档。keep_max 为存档保留数量（None 取设置，0 不清理）。
     """
     out_root = out_root or default_out_dir()
     ensure_dir(out_root)
     log = progress or (lambda msg: None)
+    _prog(0.0, "prepare")
     stamp = now_stamp()
     arc = os.path.join(out_root, "%s-%s" % (ARCHIVE_TAG, stamp))
     dup = 2
@@ -1665,13 +1920,28 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
         stores = stores if stores is not None else find_stores()
         if not stores:
             raise RuntimeError("未检测到 Microsoft Whiteboard 本地库：请确认应用已安装并至少启动过一次")
+        board_files = board_files if board_files is not None else find_board_files()
+        plans = []
         for s in stores:
             if not os.path.isdir(s.get("path", "")):
                 raise RuntimeError("本地库目录不存在：%s。请重新扫描后重试。" % s.get("path"))
+            files = _collect_store_files(s["path"])
+            if not files:
+                raise RuntimeError("本地库目录中没有可备份的文件：%s" % s["path"])
+            plans.append((s, files))
+        total_units = sum(len(f) for _s, f in plans) + len(board_files)
+        done_units = 0
+
+        def _step(frac_span, stage, unit_total=None):
+            """复制阶段占总进度的 0..0.8（有 zip 时）或 0..1。"""
+            if total_units:
+                _prog(0.8 * frac_span, stage, done_units, total_units)
+
+        for s, files in plans:
             rel_base = "store/%s/%s" % (s["package"], s["name"])
             log("复制本地库 %s …" % rel_base)
             ok = 0
-            for src, size, mtime in _collect_store_files(s["path"]):
+            for src, size, mtime in files:
                 rel = rel_base + "/" + rel_posix(src, s["path"])
                 dst = os.path.join(arc, rel)
                 good, note = copy_any(src, dst)
@@ -1684,13 +1954,12 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
                     "mtime": mtime, "sha256": sha256_file(dst), "kind": "store",
                     "note": note,
                 })
-            if ok == 0:
-                raise RuntimeError("本地库目录中没有可备份的文件：%s" % s["path"])
+                done_units += 1
+                _step(done_units / total_units, "copy")
             index["stores"].append({"package": s["package"], "name": s["name"],
                                     "source": s["path"], "files": ok})
 
         # 2) 白板文件
-        board_files = board_files if board_files is not None else find_board_files()
         for i, bf in enumerate(board_files):
             src = bf["path"]
             base = os.path.basename(src)
@@ -1715,6 +1984,8 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
                 "size": os.path.getsize(dst), "sha256": digest,
                 "kind": "ms",
             })
+            done_units += 1
+            _step(done_units / total_units, "copy")
             log("收集白板文件 %s" % base)
 
         # 3) 写清单
@@ -1731,12 +2002,18 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
         if make_zip:
             log("打包 zip …")
             zpath = arc + ".zip"
+            zitems = []
+            for dirpath, _d, filenames in os.walk(arc):
+                for fn in filenames:
+                    zitems.append(os.path.join(dirpath, fn))
+            ztotal = len(zitems) or 1
             with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-                for dirpath, _d, filenames in os.walk(arc):
-                    for fn in filenames:
-                        p = os.path.join(dirpath, fn)
-                        z.write(p, rel_posix(p, os.path.dirname(arc)))
+                for zi, p in enumerate(zitems, 1):
+                    z.write(p, rel_posix(p, os.path.dirname(arc)))
+                    _prog(0.8 + 0.2 * zi / ztotal, "zip", zi, ztotal)
             log("已生成 %s（%s）" % (zpath, human_size(os.path.getsize(zpath))))
+        else:
+            _prog(1.0, "done")
     except BaseException:
         if zpath and os.path.isfile(zpath):
             try:
@@ -1745,6 +2022,12 @@ def do_backup(out_root=None, stores=None, board_files=None, make_zip=True,
                 pass
         shutil.rmtree(arc, ignore_errors=True)
         raise
+
+    # 4) 保留策略：只保留最新 keep_max 份存档（刚创建的这份受保护）
+    try:
+        prune_archives(out_root, keep=keep_max, log=log, protect=arc)
+    except Exception as e:  # noqa: BLE001
+        log("! 清理旧存档时出错（新存档不受影响）：%s" % e)
     return arc, zpath, index
 
 
@@ -1801,17 +2084,21 @@ def _safe_extract_zip(z, dest):
     """逐成员解包 zip：拒绝绝对路径与 ../ 越界（zip slip）；只写成普通文件，不创建符号链接。"""
     root = os.path.abspath(dest)
     ensure_dir(root)
-    for info in z.infolist():
+    infos = z.infolist()
+    total = len(infos) or 1
+    for idx, info in enumerate(infos, 1):
         name = info.filename
         target = _safe_member_path(root, name.rstrip("/\\"))
         if target is None:
             raise ValueError("压缩包内含非法路径：%s" % name)
         if info.is_dir() or name.endswith(("/", "\\")):
             ensure_dir(target)
+            _prog(idx / total, "unzip", idx, total)
             continue
         ensure_dir(os.path.dirname(target))
         with z.open(info) as src, open(target, "wb") as out:
             shutil.copyfileobj(src, out)
+        _prog(idx / total, "unzip", idx, total)
 
 
 def load_archive(arc):
@@ -1846,66 +2133,83 @@ def cleanup_archive(tmp):
 
 
 def do_verify(arc):
-    root, tmp = load_archive(arc)
-    try:
+    with _phase(0.0, 1.0):
+        _prog(0.0, "prepare")
+        with _phase(0.0, 0.25):
+            root, tmp = load_archive(arc)
         try:
-            with open(os.path.join(root, MANIFEST_NAME), encoding="utf-8") as f:
-                m = json.load(f)
-        except (OSError, ValueError) as e:
-            raise ValueError("存档清单 manifest.json 无法读取或已损坏（%s）" % e) from None
-        entries = m.get("entries") or []
-        ok = bad = missing = 0
-        problems = []
-        total = 0
-        for e in entries:
-            if not isinstance(e, dict):
-                bad += 1
-                problems.append(("条目无效", str(e)[:60]))
-                continue
-            rel = e.get("rel")
-            p = _safe_member_path(root, rel)
-            sz = e.get("size", 0)
-            if isinstance(sz, int):
-                total += sz
-            if p is None:
-                bad += 1
-                problems.append(("路径非法", str(rel)))
-                continue
-            if not os.path.isfile(p):
-                missing += 1
-                problems.append(("缺失", rel))
-                continue
-            d = sha256_file(p)
-            if d == e.get("sha256"):
-                ok += 1
-            else:
-                bad += 1
-                problems.append(("校验不符", rel))
-        ip = os.path.join(root, INDEX_NAME)
-        if not os.path.isfile(ip):
-            problems.append(("缺少索引", INDEX_NAME))
-        else:
-            try:
-                with open(ip, encoding="utf-8") as f:
-                    idx = json.load(f)
-                if not isinstance(idx, dict):
-                    raise ValueError("不是 JSON 对象")
-            except Exception as e:  # noqa: BLE001
-                problems.append(("索引损坏", "%s（%s）" % (INDEX_NAME, e)))
-        return {"root": os.path.abspath(arc), "entries": len(entries), "ok": ok, "bad": bad,
-                "missing": missing, "bytes": total, "problems": problems,
-                "created": m.get("created")}
-    finally:
-        cleanup_archive(tmp)
+            with _phase(0.25, 0.30):
+                try:
+                    with open(os.path.join(root, MANIFEST_NAME), encoding="utf-8") as f:
+                        m = json.load(f)
+                except (OSError, ValueError) as e:
+                    raise ValueError("存档清单 manifest.json 无法读取或已损坏（%s）" % e) from None
+                entries = m.get("entries") or []
+                if not isinstance(entries, list):
+                    entries = []
+            ok = bad = missing = 0
+            problems = []
+            total = 0
+            n_entries = len(entries) or 1
+            with _phase(0.30, 0.98):
+                for idx, e in enumerate(entries, 1):
+                    if not isinstance(e, dict):
+                        bad += 1
+                        problems.append(("条目无效", str(e)[:60]))
+                        _prog(idx / n_entries, "verify", idx, n_entries)
+                        continue
+                    rel = e.get("rel")
+                    p = _safe_member_path(root, rel)
+                    sz = e.get("size", 0)
+                    if isinstance(sz, int):
+                        total += sz
+                    if p is None:
+                        bad += 1
+                        problems.append(("路径非法", str(rel)))
+                        _prog(idx / n_entries, "verify", idx, n_entries)
+                        continue
+                    if not os.path.isfile(p):
+                        missing += 1
+                        problems.append(("缺失", rel))
+                        _prog(idx / n_entries, "verify", idx, n_entries)
+                        continue
+                    d = sha256_file(p)
+                    if d == e.get("sha256"):
+                        ok += 1
+                    else:
+                        bad += 1
+                        problems.append(("校验不符", rel))
+                    _prog(idx / n_entries, "verify", idx, n_entries)
+            with _phase(0.98, 1.0):
+                ip = os.path.join(root, INDEX_NAME)
+                if not os.path.isfile(ip):
+                    problems.append(("缺少索引", INDEX_NAME))
+                else:
+                    try:
+                        with open(ip, encoding="utf-8") as f:
+                            idxj = json.load(f)
+                        if not isinstance(idxj, dict):
+                            raise ValueError("不是 JSON 对象")
+                    except Exception as e:  # noqa: BLE001
+                        problems.append(("索引损坏", "%s（%s）" % (INDEX_NAME, e)))
+                _prog(1.0, "done")
+            return {"root": os.path.abspath(arc), "entries": len(entries), "ok": ok, "bad": bad,
+                    "missing": missing, "bytes": total, "problems": problems,
+                    "created": m.get("created")}
+        finally:
+            cleanup_archive(tmp)
 
 
 def do_restore(arc, target=None, yes=False, force=False, progress=None, as_name=None):
     log = progress or (lambda msg: None)
-    root, tmp = load_archive(arc)
-    try:
-        return _restore_from(root, target, yes, force, log, as_name)
-    finally:
-        cleanup_archive(tmp)
+    with _phase(0.0, 1.0):
+        _prog(0.0, "prepare")
+        with _phase(0.0, 0.12):
+            root, tmp = load_archive(arc)
+        try:
+            return _restore_from(root, target, yes, force, log, as_name)
+        finally:
+            cleanup_archive(tmp)
 
 
 BACKUP_TAGS = (".pre-restore-", ".bak-", ".rollback-", ".failed-")
@@ -2031,6 +2335,20 @@ def _check_space(need, path):
                            % (human_size(need), path, human_size(free)))
 
 
+def _copy_tree_with_progress(src, dst, stage):
+    """shutil.copytree 的带进度版本：每复制一个文件上报一次进度。"""
+    total = sum(len(f) for _d, _s, f in os.walk(src)) or 1
+    done = [0]
+
+    def _cp(sp, dp, *a, **k):
+        r = shutil.copy2(sp, dp, *a, **k)
+        done[0] += 1
+        _prog(done[0] / total, stage, done[0], total)
+        return r
+
+    shutil.copytree(src, dst, copy_function=_cp, dirs_exist_ok=True)
+
+
 def safety_copy(src, log=None):
     """改动前把整个库复制到同级 <库名>.pre-restore-<时间戳>，返回备份目录。
 
@@ -2047,7 +2365,7 @@ def safety_copy(src, log=None):
         dst = "%s.pre-restore-%s-%d" % (src, stamp, k)
         k += 1
     try:
-        shutil.copytree(src, dst, dirs_exist_ok=True)
+        _copy_tree_with_progress(src, dst, "savepoint")
         want = sum(len(f) for _d, _s, f in os.walk(src))
         got = sum(len(f) for _d, _s, f in os.walk(dst))
         if got != want:
@@ -2081,6 +2399,7 @@ def replace_store(src, dest, log=None):
     _check_space(_tree_size(src), os.path.dirname(dest) or dest)
     ensure_dir(dest)
     stuck = 0
+    _prog(0.0, "write")
     for n in os.listdir(dest):
         q = os.path.join(dest, n)
         try:
@@ -2090,17 +2409,20 @@ def replace_store(src, dest, log=None):
                 os.remove(q)
         except OSError:
             stuck += 1
+    todo = []
+    for dirpath, _dirs, files in os.walk(src):
+        for fn in files:
+            if fn.upper() != "LOCK":
+                todo.append(os.path.join(dirpath, fn))
+    total = len(todo) or 1
     n_copy = 0
     try:
-        for dirpath, _dirs, files in os.walk(src):
-            for fn in files:
-                if fn.upper() == "LOCK":
-                    continue
-                sp = os.path.join(dirpath, fn)
-                dp = os.path.join(dest, os.path.relpath(sp, src))
-                ensure_dir(os.path.dirname(dp))
-                shutil.copy2(sp, dp)
-                n_copy += 1
+        for idx, sp in enumerate(todo, 1):
+            dp = os.path.join(dest, os.path.relpath(sp, src))
+            ensure_dir(os.path.dirname(dp))
+            shutil.copy2(sp, dp)
+            n_copy += 1
+            _prog(idx / total, "write", idx, total)
     except BaseException as e:  # noqa: BLE001
         raise RuntimeError("写入中途失败（%s：%s）。目标库当前不完整，"
                            "请在工具中执行「⑤ 恢复历史版本」恢复至操作前的备份"
@@ -2197,6 +2519,13 @@ def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
 
     恢复本身也会先备份，所以可以再恢复至更早的时间点。
     """
+    with _phase(0.0, 1.0):
+        _prog(0.0, "prepare")
+        return _do_rollback_impl(group, target, yes, force, progress, stamp)
+
+
+def _do_rollback_impl(group=None, target=None, yes=False, force=False, progress=None,
+                      stamp=None):
     log = progress or (lambda m: None)
     if group is None or isinstance(group, str):
         group = pick_rollback(group or stamp, target)
@@ -2238,31 +2567,93 @@ def do_rollback(group=None, target=None, yes=False, force=False, progress=None,
                                    "请先完全退出 Microsoft Whiteboard。" % dest)
         plan.append((it, base_dir, dest))
     results = []
-    for it, base_dir, dest in plan:
-        ensure_dir(base_dir)
-        log("恢复至 %s：%s" % (it["stamp"], dest))
-        if os.path.isdir(dest) and _looks_like_store(dest):
-            safety_copy(dest, log)
-        n, stuck = replace_store(it["path"], dest, log)
-        if stuck:
-            log("! 有 %d 个旧文件无法删除（应用可能仍在运行）" % stuck)
-        want = bad = 0
-        for dirpath, _dirs, files in os.walk(it["path"]):
-            for fn in files:
-                if fn.upper() == "LOCK":
-                    continue
-                sp = os.path.join(dirpath, fn)
-                dp = os.path.join(dest, os.path.relpath(sp, it["path"]))
-                want += 1
-                try:
-                    if sha256_file(sp) != sha256_file(dp):
+    nplan = len(plan) or 1
+    for pi, (it, base_dir, dest) in enumerate(plan):
+        with _phase(pi / nplan, (pi + 1) / nplan):
+            ensure_dir(base_dir)
+            log("恢复至 %s：%s" % (it["stamp"], dest))
+            with _phase(0.0, 0.25):
+                if os.path.isdir(dest) and _looks_like_store(dest):
+                    safety_copy(dest, log)
+                else:
+                    _prog(0.25, "savepoint")
+            with _phase(0.25, 0.70):
+                n, stuck = replace_store(it["path"], dest, log)
+            if stuck:
+                log("! 有 %d 个旧文件无法删除（应用可能仍在运行）" % stuck)
+            checks = []
+            for dirpath, _dirs, files in os.walk(it["path"]):
+                for fn in files:
+                    if fn.upper() == "LOCK":
+                        continue
+                    sp = os.path.join(dirpath, fn)
+                    dp = os.path.join(dest, os.path.relpath(sp, it["path"]))
+                    checks.append((sp, dp))
+            want = bad = 0
+            nchk = len(checks) or 1
+            with _phase(0.70, 1.0):
+                for ci, (sp, dp) in enumerate(checks, 1):
+                    want += 1
+                    try:
+                        if sha256_file(sp) != sha256_file(dp):
+                            bad += 1
+                    except OSError:
                         bad += 1
-                except OSError:
-                    bad += 1
-        results.append({"store": it["name"], "dest": dest, "files": n,
-                        "checked": want, "bad": bad, "stamp": it["stamp"]})
-        log("已写入 %d 个文件，复核 %d/%d 一致" % (n, want - bad, want))
+                    _prog(ci / nchk, "recheck", ci, nchk)
+            results.append({"store": it["name"], "dest": dest, "files": n,
+                            "checked": want, "bad": bad, "stamp": it["stamp"]})
+            log("已写入 %d 个文件，复核 %d/%d 一致" % (n, want - bad, want))
     return results
+
+
+def _make_rollback_point_one(base, pkg, log):
+    """为单个应用包创建一个还原点；不需要或失败时返回 None 或抛出 RuntimeError。"""
+    ls = os.path.join(base, pkg, "LocalState")
+    if not os.path.isdir(ls):
+        return None
+    cands = []
+    for n in os.listdir(ls):
+        p = os.path.join(ls, n)
+        if not os.path.isdir(p) or not _looks_like_store(p):
+            continue
+        if any(t in n.lower() for t in BACKUP_TAGS):
+            continue
+        try:
+            cnt = sum(1 for f in os.listdir(p) if f.lower().endswith(".ldb"))
+            cands.append((_store_mtime(p), cnt, n, p))
+        except OSError:
+            pass
+    if not cands:
+        return None
+    std = [c for c in cands if re.match(r"^SURFACE-[\d.]+$", c[2], re.I)]
+    if std:
+        cands = std
+    cands.sort()
+    src = cands[-1][3]
+    need = _tree_size(src)
+    _check_space(need, os.path.dirname(src))
+    stamp = now_stamp()
+    dst = "%s.rollback-%s" % (src, stamp)
+    k = 2
+    while os.path.exists(dst):
+        dst = "%s.rollback-%s-%d" % (src, stamp, k)
+        k += 1
+    try:
+        _copy_tree_with_progress(src, dst, "savepoint")
+        want = sum(len(f) for _d, _s, f in os.walk(src))
+        got = sum(len(f) for _d, _s, f in os.walk(dst))
+        if got != want:
+            raise RuntimeError("还原点不完整（%d/%d 个文件）" % (got, want))
+    except BaseException as e:  # noqa: BLE001
+        shutil.rmtree(dst, ignore_errors=True)
+        if isinstance(e, RuntimeError):
+            raise
+        raise RuntimeError("创建还原点失败（%s：%s），已清理本次未完成的目录；原库未被修改"
+                           % (type(e).__name__, e)) from None
+    log("还原点 %s（%d 个文件，%s）"
+        % (os.path.basename(dst), got, human_size(need)))
+    return {"package": pkg, "store": os.path.basename(src), "path": dst,
+            "files": got, "bytes": need, "stamp": stamp}
 
 
 def create_rollback_point(target=None, progress=None):
@@ -2276,61 +2667,26 @@ def create_rollback_point(target=None, progress=None):
     base = target or packages_root()
     if not base or not os.path.isdir(base):
         raise RuntimeError("找不到白板数据目录：%s" % (base or "（空）"))
-    made = []
-    for pkg in sorted(os.listdir(base)):
-        if not pkg.lower().startswith("microsoft.whiteboard"):
-            continue
-        ls = os.path.join(base, pkg, "LocalState")
-        if not os.path.isdir(ls):
-            continue
-        cands = []
-        for n in os.listdir(ls):
-            p = os.path.join(ls, n)
-            if not os.path.isdir(p) or not _looks_like_store(p):
-                continue
-            if any(t in n.lower() for t in BACKUP_TAGS):
-                continue
-            try:
-                cnt = sum(1 for f in os.listdir(p) if f.lower().endswith(".ldb"))
-                cands.append((_store_mtime(p), cnt, n, p))
-            except OSError:
-                pass
-        if not cands:
-            continue
-        std = [c for c in cands if re.match(r"^SURFACE-[\d.]+$", c[2], re.I)]
-        if std:
-            cands = std
-        cands.sort()
-        src = cands[-1][3]
-        need = _tree_size(src)
-        _check_space(need, os.path.dirname(src))
-        stamp = now_stamp()
-        dst = "%s.rollback-%s" % (src, stamp)
-        k = 2
-        while os.path.exists(dst):
-            dst = "%s.rollback-%s-%d" % (src, stamp, k)
-            k += 1
-        try:
-            shutil.copytree(src, dst, dirs_exist_ok=True)
-            want = sum(len(f) for _d, _s, f in os.walk(src))
-            got = sum(len(f) for _d, _s, f in os.walk(dst))
-            if got != want:
-                raise RuntimeError("还原点不完整（%d/%d 个文件）" % (got, want))
-        except BaseException as e:  # noqa: BLE001
-            shutil.rmtree(dst, ignore_errors=True)
-            for _m in made:                # 本次已为其它包建好的还原点也一并清除，避免只剩半个还原点组
-                shutil.rmtree(_m["path"], ignore_errors=True)
-            if isinstance(e, RuntimeError):
-                raise
-            raise RuntimeError("创建还原点失败（%s：%s），已清理本次未完成的目录；原库未被修改"
-                               % (type(e).__name__, e)) from None
-        log("还原点 %s（%d 个文件，%s）"
-            % (os.path.basename(dst), got, human_size(need)))
-        made.append({"package": pkg, "store": os.path.basename(src), "path": dst,
-                     "files": got, "bytes": need, "stamp": stamp})
-    if not made:
-        raise RuntimeError("未找到可创建还原点的白板数据（请确认 Microsoft Whiteboard 已在本机启动过）")
-    return made
+    with _phase(0.0, 1.0):
+        _prog(0.0, "prepare")
+        made = []
+        pkgs = [p for p in sorted(os.listdir(base))
+                if p.lower().startswith("microsoft.whiteboard")]
+        total = len(pkgs) or 1
+        for pi, pkg in enumerate(pkgs, 1):
+            with _phase((pi - 1) / total, pi / total):
+                try:
+                    rec = _make_rollback_point_one(base, pkg, log)
+                except BaseException:
+                    for _m in made:
+                        # 本次已为其它包建好的还原点也一并清除，避免只剩半个还原点组
+                        shutil.rmtree(_m["path"], ignore_errors=True)
+                    raise
+                if rec:
+                    made.append(rec)
+        if not made:
+            raise RuntimeError("未找到可创建还原点的白板数据（请确认 Microsoft Whiteboard 已在本机启动过）")
+        return made
 
 
 def _restore_from(root, target, yes, force, log, as_name=None):
@@ -2348,6 +2704,7 @@ def _restore_from(root, target, yes, force, log, as_name=None):
         raise ValueError("这个备份里没有本地库（只有白板文件），无需恢复")
     if not yes:
         raise RuntimeError("恢复会覆盖现有本地库，需要 --yes 确认")
+    _prog(0.0, "prepare")
 
     entries = []
     mpath = os.path.join(root, MANIFEST_NAME)
@@ -2391,7 +2748,7 @@ def _restore_from(root, target, yes, force, log, as_name=None):
     #   2) 同一应用包的多个存档目录不会写到同一个目标库（只保留其中最匹配的一个）；
     #   3) 所有目标库都未被白板应用占用。
     resolved = []
-    for s in stores:
+    for si, s in enumerate(stores):
         if not isinstance(s, dict):
             raise RuntimeError("存档索引损坏：stores 条目格式无效，已中止；本机数据未被修改")
         pkg, sname = s.get("package"), s.get("name")
@@ -2436,7 +2793,7 @@ def _restore_from(root, target, yes, force, log, as_name=None):
         if extra:
             raise RuntimeError("存档内容与清单不一致：存在清单外的 %d 个文件（如 %s），已中止；本机数据未被修改"
                                % (len(extra), extra[0]))
-        for rel, want_sha in want.items():
+        for vi, (rel, want_sha) in enumerate(want.items(), 1):
             try:
                 got = sha256_file(actual[rel])
             except OSError as e:
@@ -2445,6 +2802,8 @@ def _restore_from(root, target, yes, force, log, as_name=None):
             if not want_sha or got != want_sha:
                 raise RuntimeError("存档校验失败：%s 的 SHA-256 与清单不符，已中止；本机数据未被修改"
                                    % rel)
+            _prog(0.35 * ((si + vi / len(want)) / max(len(stores), 1)), "verify",
+                  vi, len(want))
         base_dir = _base_of(pkg)
         name = resolve_store_name(base_dir, sname, log, as_name, preferred=machine_name)
         resolved.append((s, src_base, os.path.join(base_dir, name)))
@@ -2493,44 +2852,53 @@ def _restore_from(root, target, yes, force, log, as_name=None):
                                % dest_base)
 
     results = []
-    for s, src_base, dest_base in plan:
-        log("恢复 %s → %s" % (s["name"], dest_base))
-        if os.path.isdir(dest_base):
-            safety_copy(dest_base, log)
-        ensure_dir(dest_base)
-        n, stuck = replace_store(src_base, dest_base, log)
-        if stuck:
-            log("! 有 %d 个旧文件无法删除（应用可能仍在运行），已继续写入" % stuck)
-        else:
-            log("已清空目标库旧文件，整库替换")
-        results.append({"store": s["name"], "dest": dest_base, "files": n})
-        log("已恢复 %d 个文件" % n)
+    nplan = len(plan) or 1
+    for pi, (s, src_base, dest_base) in enumerate(plan):
+        with _phase(0.35 + 0.65 * pi / nplan, 0.35 + 0.65 * (pi + 1) / nplan):
+            log("恢复 %s → %s" % (s["name"], dest_base))
+            with _phase(0.0, 0.22):
+                if os.path.isdir(dest_base):
+                    safety_copy(dest_base, log)
+                else:
+                    _prog(1.0, "savepoint")
+            with _phase(0.22, 0.62):
+                ensure_dir(dest_base)
+                n, stuck = replace_store(src_base, dest_base, log)
+            if stuck:
+                log("! 有 %d 个旧文件无法删除（应用可能仍在运行），已继续写入" % stuck)
+            else:
+                log("已清空目标库旧文件，整库替换")
+            results.append({"store": s["name"], "dest": dest_base, "files": n})
+            log("已恢复 %d 个文件" % n)
 
-        # 落盘后按 manifest 的 SHA-256 复核一遍：换到别的电脑时，
-        # 这行“复核 N/N 一致”才是“数据真的完整搬过去了”的证据。
-        prefix = "store/%s/%s/" % (s["package"], s["name"])
-        want = {e["rel"][len(prefix):]: e.get("sha256")
-                for e in entries
-                if isinstance(e, dict) and e.get("kind") == "store"
-                and isinstance(e.get("rel"), str) and e.get("rel", "").startswith(prefix)
-                and os.path.basename(e.get("rel", "")).upper() != "LOCK"}
-        bad = []
-        for rel, want_sha in want.items():
-            try:
-                if not want_sha or sha256_file(os.path.join(dest_base, rel)) != want_sha:
-                    bad.append(rel)
-            except OSError:
-                bad.append(rel)
-        results[-1]["checked"] = len(want)
-        results[-1]["bad"] = len(bad)
-        if not want:
-            log("存档里没有这个库的文件清单，跳过复核")
-        elif bad:
-            log("! 复核发现 %d/%d 个文件与存档不一致" % (len(bad), len(want)))
-            for rel in bad[:5]:
-                log("    - %s" % rel)
-        else:
-            log("复核：%d/%d 个文件与存档逐字节一致" % (len(want), len(want)))
+            # 落盘后按 manifest 的 SHA-256 复核一遍：换到别的电脑时，
+            # 这行“复核 N/N 一致”才是“数据真的完整搬过去了”的证据。
+            prefix = "store/%s/%s/" % (s["package"], s["name"])
+            want = {e["rel"][len(prefix):]: e.get("sha256")
+                    for e in entries
+                    if isinstance(e, dict) and e.get("kind") == "store"
+                    and isinstance(e.get("rel"), str) and e.get("rel", "").startswith(prefix)
+                    and os.path.basename(e.get("rel", "")).upper() != "LOCK"}
+            bad = []
+            nwant = len(want) or 1
+            with _phase(0.62, 1.0):
+                for wi, (rel, want_sha) in enumerate(want.items(), 1):
+                    try:
+                        if not want_sha or sha256_file(os.path.join(dest_base, rel)) != want_sha:
+                            bad.append(rel)
+                    except OSError:
+                        bad.append(rel)
+                    _prog(wi / nwant, "recheck", wi, nwant)
+            results[-1]["checked"] = len(want)
+            results[-1]["bad"] = len(bad)
+            if not want:
+                log("存档里没有这个库的文件清单，跳过复核")
+            elif bad:
+                log("! 复核发现 %d/%d 个文件与存档不一致" % (len(bad), len(want)))
+                for rel in bad[:5]:
+                    log("    - %s" % rel)
+            else:
+                log("复核：%d/%d 个文件与存档逐字节一致" % (len(want), len(want)))
     return results
 
 
@@ -2602,6 +2970,13 @@ def rebuild_archive_index(arc, log=None):
 # =============================================================================
 def do_dump(store_dir, out_dir=None, progress=None, extract_assets=True,
             max_texts=5000):
+    with _phase(0.0, 1.0):
+        _prog(0.0, "prepare")
+        return _do_dump_impl(store_dir, out_dir, progress, extract_assets, max_texts)
+
+
+def _do_dump_impl(store_dir, out_dir=None, progress=None, extract_assets=True,
+                  max_texts=5000):
     log = progress or (lambda msg: None)
     if not store_dir:
         found = find_stores()
@@ -2611,13 +2986,15 @@ def do_dump(store_dir, out_dir=None, progress=None, extract_assets=True,
     out_dir = out_dir or os.path.join(default_out_dir(), "本地库导出-" + now_stamp())
     ensure_dir(out_dir)
     log("读取 LevelDB：%s" % store_dir)
-    kv = read_leveldb(store_dir)
+    with _phase(0.0, 0.35):
+        kv = read_leveldb(store_dir)
     log("读到 %d 个键" % len(kv))
 
     # 1) 键值
     kvpath = os.path.join(out_dir, "kv.jsonl.gz")
+    nkv = len(kv) or 1
     with gzip.open(kvpath, "wt", encoding="utf-8") as f:
-        for k in sorted(kv):
+        for ki, k in enumerate(sorted(kv), 1):
             v = kv[k]
             f.write(json.dumps({
                 "key_hex": k.hex(),
@@ -2629,60 +3006,80 @@ def do_dump(store_dir, out_dir=None, progress=None, extract_assets=True,
                 "value_preview": (v[:64].hex() + ("..." if len(v) > 64 else ""))
                                  if len(v) > 4096 else None,
             }, ensure_ascii=False) + "\n")
+            _prog(0.35 + 0.30 * ki / nkv, "dump", ki, nkv)
 
     # 2) 资产
     assets = 0
-    if extract_assets:
-        adir = ensure_dir(os.path.join(out_dir, "assets"))
-        for fn in os.listdir(store_dir):
-            p = os.path.join(store_dir, fn)
-            if not os.path.isfile(p) or fn.upper() in ("LOCK", "LOG", "CURRENT", "LOG.OLD"):
-                continue
-            if fn.lower().endswith((".ldb", ".log", ".sst")) or fn.lower().startswith("manifest"):
-                continue
-            try:
-                with open(p, "rb") as fh:
-                    head = fh.read(8)
-            except Exception:
-                continue
-            if head.startswith(b"\x89PNG"):
-                shutil.copy2(p, os.path.join(adir, fn + ".png"))
-                assets += 1
-            elif head.startswith(b"\xff\xd8\xff"):
-                shutil.copy2(p, os.path.join(adir, fn + ".jpg"))
-                assets += 1
-            elif head.startswith(b"GIF8"):
-                shutil.copy2(p, os.path.join(adir, fn + ".gif"))
-                assets += 1
+    with _phase(0.65, 0.75):
+        if extract_assets:
+            adir = ensure_dir(os.path.join(out_dir, "assets"))
+            names = [fn for fn in sorted(os.listdir(store_dir))
+                     if os.path.isfile(os.path.join(store_dir, fn))
+                     and fn.upper() not in ("LOCK", "LOG", "CURRENT", "LOG.OLD")
+                     and not fn.lower().endswith((".ldb", ".log", ".sst"))
+                     and not fn.lower().startswith("manifest")]
+            nnames = len(names) or 1
+            for ai, fn in enumerate(names, 1):
+                p = os.path.join(store_dir, fn)
+                _prog(ai / nnames, "dump", ai, nnames)
+                try:
+                    with open(p, "rb") as fh:
+                        head = fh.read(8)
+                except Exception:
+                    continue
+                if head.startswith(b"\x89PNG"):
+                    shutil.copy2(p, os.path.join(adir, fn + ".png"))
+                    assets += 1
+                elif head.startswith(b"\xff\xd8\xff"):
+                    shutil.copy2(p, os.path.join(adir, fn + ".jpg"))
+                    assets += 1
+                elif head.startswith(b"GIF8"):
+                    shutil.copy2(p, os.path.join(adir, fn + ".gif"))
+                    assets += 1
+        else:
+            _prog(1.0, "dump")
 
     # 3) 文本抢救
     texts, seen = [], set()
-    for k, v in kv.items():
-        if len(v) < 4:
-            continue
-        for s in extract_strings(v):
-            s = s.strip()
-            if len(s) < 4 or s in seen:
+    items = list(kv.items())
+    mitems = len(items) or 1
+    with _phase(0.75, 0.90):
+        for mi, (k, v) in enumerate(items, 1):
+            if mi % 200 == 0 or mi == mitems:
+                _prog(mi / mitems, "dump", mi, mitems)
+            if len(v) < 4:
                 continue
-            seen.add(s)
-            texts.append(s)
+            for s in extract_strings(v):
+                s = s.strip()
+                if len(s) < 4 or s in seen:
+                    continue
+                seen.add(s)
+                texts.append(s)
+                if len(texts) >= max_texts:
+                    break
             if len(texts) >= max_texts:
                 break
-        if len(texts) >= max_texts:
-            break
     tpath = os.path.join(out_dir, "texts.txt")
     with open(tpath, "w", encoding="utf-8") as f:
         f.write("\n".join(texts))
 
     # 4) 富文本（最像白板真实文字的部分）
     rich, rseen = [], set()
-    for t in extract_richtext([v for v in kv.values() if len(v) > 16]):
-        if t in rseen:
-            continue
-        rseen.add(t)
-        rich.append(t)
-        if len(rich) >= max_texts:
-            break
+    with _phase(0.90, 1.0):
+        rich_src = [v for k, v in items if len(v) > 16]
+        mrich = len(rich_src) or 1
+        for ri, v in enumerate(rich_src, 1):
+            if ri % 500 == 0 or ri == mrich:
+                _prog(ri / mrich, "dump", ri, mrich)
+            for t in extract_richtext([v]):
+                if t in rseen:
+                    continue
+                rseen.add(t)
+                rich.append(t)
+                if len(rich) >= max_texts:
+                    break
+            if len(rich) >= max_texts:
+                break
     with open(os.path.join(out_dir, "richtext.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(rich))
 
@@ -2748,14 +3145,30 @@ def cmd_scan(args):
 
 
 def cmd_backup(args):
+    keep = getattr(args, "keep", None)
     arc, z, index = do_backup(out_root=args.out, make_zip=not args.no_zip,
-                              progress=lambda m: print("· " + m))
+                              progress=lambda m: print("· " + m), keep_max=keep)
     print("\n备份完成")
     print("  目录：%s" % arc)
     if z:
         print("  压缩：%s" % z)
     print("  文件：%d 个，共 %s" % (index["files"], human_size(index["bytes"])))
     print("  白板：%d 个存档文件" % len(index["boards"]))
+    return 0
+
+
+def cmd_autobackup(args):
+    """定时任务与命令行共用的自动备份入口：备份 + 按保留数量清理旧存档。"""
+    keep = getattr(args, "keep", None)
+    try:
+        r = run_auto_backup(progress=lambda m: print("· " + m), keep=keep)
+    except Exception as e:  # noqa: BLE001
+        print("自动备份失败：%s" % e)
+        return 1
+    print("自动备份完成：%s" % r["arc"])
+    print("  文件：%d 个，共 %s；保留上限：%s"
+          % (r["files"], human_size(r["bytes"]),
+             r["keep_max"] if int(r["keep_max"] or 0) > 0 else "不限制"))
     return 0
 
 
@@ -3015,35 +3428,43 @@ def do_pack(archive, out_path=None, progress=None):
     先写入临时文件，成功后再替换目标文件；输出落在存档目录内时不会把自己打进包里。
     """
     log = progress or (lambda m: None)
-    root, tmp = load_archive(archive)
-    try:
-        out = os.path.abspath(out_path or (os.path.abspath(archive).rstrip("\\/") + ".mswbpack"))
-        ensure_dir(os.path.dirname(out))
-        part = out + ".part"
-        if os.path.exists(part):
-            os.remove(part)
+    with _phase(0.0, 1.0):
+        _prog(0.0, "prepare")
+        with _phase(0.0, 0.12):
+            root, tmp = load_archive(archive)
         try:
-            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-                for dirpath, _d, filenames in os.walk(root):
-                    for fn in filenames:
-                        p = os.path.join(dirpath, fn)
-                        ap = os.path.abspath(p)
-                        if ap == out or ap == part:
-                            continue          # 输出文件在存档目录内时跳过自身
+            out = os.path.abspath(out_path or (os.path.abspath(archive).rstrip("\\/") + ".mswbpack"))
+            ensure_dir(os.path.dirname(out))
+            part = out + ".part"
+            if os.path.exists(part):
+                os.remove(part)
+            files = []
+            for dirpath, _d, filenames in os.walk(root):
+                for fn in sorted(filenames):
+                    p = os.path.join(dirpath, fn)
+                    ap = os.path.abspath(p)
+                    if ap == out or ap == part:
+                        continue          # 输出文件在存档目录内时跳过自身
+                    files.append(p)
+            total = len(files) or 1
+            try:
+                with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+                    for fi, p in enumerate(files, 1):
                         rel = os.path.relpath(p, root)
                         z.write(p, rel)
                         log("打包 %s（%s）" % (rel, human_size(os.path.getsize(p))))
-            os.replace(part, out)
-        except BaseException:
-            try:
-                if os.path.isfile(part):
-                    os.remove(part)
-            except OSError:
-                pass
-            raise
-        return out
-    finally:
-        cleanup_archive(tmp)
+                        _prog(0.12 + 0.88 * fi / total, "pack", fi, total)
+                os.replace(part, out)
+            except BaseException:
+                try:
+                    if os.path.isfile(part):
+                        os.remove(part)
+                except OSError:
+                    pass
+                raise
+            return out
+        finally:
+            cleanup_archive(tmp)
 
 
 def do_unpack(pack_path, out_dir=None, progress=None):
@@ -3062,30 +3483,34 @@ def do_unpack(pack_path, out_dir=None, progress=None):
         n += 1
     ensure_dir(dest)
     try:
-        try:
-            with zipfile.ZipFile(pack_path) as z:
-                _safe_extract_zip(z, dest)
-        except Exception as e:  # noqa: BLE001
-            raise RuntimeError("迁移包无法读取或已损坏（%s：%s）" % (type(e).__name__, e)) from None
-        root = dest
-        if not os.path.isfile(os.path.join(root, MANIFEST_NAME)):
-            found = None
-            for sub in sorted(os.listdir(dest)):
-                cand = os.path.join(dest, sub)
-                if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, MANIFEST_NAME)):
-                    found = cand
-                    break
-            if not found:
-                raise RuntimeError("迁移包内缺少 manifest.json，不是有效的存档")
-            root = found
-        v = do_verify(root)
-        log("校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
-        if v["bad"] or v["missing"] or v["problems"]:
-            for kind, rel in v["problems"][:5]:
-                log("  ! %s：%s" % (kind, rel))
-            shutil.rmtree(dest, ignore_errors=True)
-            return None, v
-        return root, v
+        with _phase(0.0, 1.0):
+            _prog(0.0, "prepare")
+            with _phase(0.0, 0.45):
+                try:
+                    with zipfile.ZipFile(pack_path) as z:
+                        _safe_extract_zip(z, dest)
+                except Exception as e:  # noqa: BLE001
+                    raise RuntimeError("迁移包无法读取或已损坏（%s：%s）" % (type(e).__name__, e)) from None
+            root = dest
+            if not os.path.isfile(os.path.join(root, MANIFEST_NAME)):
+                found = None
+                for sub in sorted(os.listdir(dest)):
+                    cand = os.path.join(dest, sub)
+                    if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, MANIFEST_NAME)):
+                        found = cand
+                        break
+                if not found:
+                    raise RuntimeError("迁移包内缺少 manifest.json，不是有效的存档")
+                root = found
+            with _phase(0.45, 1.0):
+                v = do_verify(root)
+            log("校验：完好 %d / 不符 %d / 缺失 %d" % (v["ok"], v["bad"], v["missing"]))
+            if v["bad"] or v["missing"] or v["problems"]:
+                for kind, rel in v["problems"][:5]:
+                    log("  ! %s：%s" % (kind, rel))
+                shutil.rmtree(dest, ignore_errors=True)
+                return None, v
+            return root, v
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
         raise
@@ -3176,7 +3601,12 @@ def build_parser():
     p = sub.add_parser("backup", help="全量备份")
     p.add_argument("-o", "--out", help="输出目录（默认 文档\\MSWB-存档）")
     p.add_argument("--no-zip", action="store_true", help="不生成 zip")
+    p.add_argument("--keep", type=int, help="备份后最多保留多少份存档（0 不清理；默认取设置）")
     p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("autobackup", help="自动备份一次（按设置保留最新 N 份，供定时任务调用）")
+    p.add_argument("--keep", type=int, help="最多保留多少份存档（覆盖设置）")
+    p.set_defaults(func=cmd_autobackup)
 
     p = sub.add_parser("verify", help="校验备份")
     p.add_argument("archive")
