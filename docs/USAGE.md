@@ -2,7 +2,7 @@
 
 Microsoft Whiteboard（Windows 桌面版）本地数据的备份、还原与迁移操作指南。
 
-适用版本：v2.5.0 ｜ [English](USAGE.en.md) ｜ [返回 README](../README.md) ｜ 软件下载见 [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
+适用版本：v2.5.1 ｜ [English](USAGE.en.md) ｜ [返回 README](../README.md) ｜ 软件下载见 [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
 
 > 本指引与软件内「使用指引」页内容一致。软件界面右上角可切换 简体中文 / English。
 
@@ -69,7 +69,7 @@ Microsoft Whiteboard（Windows 桌面版）本地数据的备份、还原与迁�
 ### 结果说明
 · 存档位置：文档\MSWB-存档\MSWB-Backup-年月日-时分秒\（同名 .zip 为压缩副本）。
 · 存档记录每个文件的大小、修改时间与 SHA-256；之后可在「高级 · 备份恢复」页选择存档点「校验」，或运行命令行 mswb.py verify。
-· 校验不符或缺失：说明存档没有完整写出（磁盘已满、被安全软件拦截或源文件异常）。不要使用这份存档，请清理磁盘后重新「保存存档」，并把提示信息提交到项目 issue。
+· 校验不符或缺失：说明存档没有完整写出（磁盘已满、被安全软件拦截或源文件异常）。不要使用这份存档，请清理磁盘后重新「保存存档」；如仍失败，可将提示信息反馈到项目的 Issues 页面。
 
 ### 注意
 · 保存存档只读取数据，不修改本机内容，应用运行时也可以执行；但为获得一致的数据快照，仍建议先完全退出应用。
@@ -170,8 +170,8 @@ Microsoft Whiteboard（Windows 桌面版）本地数据的备份、还原与迁�
 ### 注意
 · 关闭「启用定时自动备份」并保存，会移除对应的计划任务，但不会删除已有存档。
 · 手动「① 保存存档」同样受保留数量限制：若不想旧存档被清理，可把数量设为 0 或调大。
-· 移动了程序位置（exe 或源码目录）后，请重新打开设置点一次「保存并应用」，让计划任务指向新路径。
-· 命令行等价：py mswb.py autobackup（按设置备份一次并清理旧存档），或 py mswb.py backup --keep 5。
+· 移动了程序所在文件夹后，请重新打开设置点一次「保存并应用」，让计划任务指向新路径。
+· 也可用命令行完成同样的操作：py mswb.py autobackup（按设置备份一次并清理旧存档），或 py mswb.py backup --keep 5。
 
 ---
 
@@ -324,12 +324,12 @@ Microsoft Whiteboard 的本地数据是通用对象库，不保存"白板列表"
 ### .zclboard 是什么？为什么没有备份？
 它是另一款白板应用的存档格式，与本工具处理的 Microsoft Whiteboard 无关；扫描时只统计跳过数量。
 
-### 命令行怎么用？
-所有功能都有命令行等价命令，例如：
+### 怎么用命令行操作？
+图形界面的功能也都可以通过命令行完成，适合批量或定时使用，例如：
 $ py mswb.py backup
 $ py mswb.py verify "D:\存档目录"
 $ py mswb.py pack "D:\存档目录" -o D:\wb.mswbpack
-完整列表见 README 的"命令行参考"一节，或运行 py mswb.py --help。
+完整命令列表见 README 的「命令行参考」一节，或运行 py mswb.py --help。
 
 ---
 
