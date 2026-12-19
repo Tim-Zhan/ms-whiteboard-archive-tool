@@ -157,10 +157,15 @@ class App(tk.Tk):
 
         st = ttk.Frame(self, padding=(10, 0, 10, 8))
         st.pack(fill="x")
-        self.prog = ttk.Progressbar(st, mode="indeterminate", length=180)
-        self.prog.pack(side="right")
+        self.pct_lbl = ttk.Label(st, text="", style="Hint.TLabel", width=6, anchor="e")
+        self.pct_lbl.pack(side="right")
+        self.prog = ttk.Progressbar(st, mode="determinate", length=300, maximum=100,
+                                    value=0)
+        self.prog.pack(side="right", padx=(0, 8))
         self.status = ttk.Label(st, text=T("status.ready"), style="Hint.TLabel")
         self.status.pack(side="left")
+        self._run_label = ""
+        self._prog_mode = "determinate"
 
     def _on_lang_change(self, event=None):
         name = self.lang_var.get()
@@ -226,21 +231,57 @@ class App(tk.Tk):
             messagebox.showinfo(T("dlg.busy.title"), T("dlg.busy.msg"))
             return
         self.busy = True
+        self._run_label = label
+        self._prog_mode = "indeterminate"
         self.status.configure(text=label)
-        self.prog.start(12)
+        self.pct_lbl.configure(text="")
+        try:
+            self.prog.stop()
+            self.prog.configure(mode="indeterminate", value=0)
+            self.prog.start(12)
+        except tk.TclError:
+            pass
         self.w("── %s ──" % label)
 
         def logfn(m):
             self.q.put(("log", m))
 
+        def rep(frac, stage, i, n):
+            self.q.put(("prog", frac, stage, i, n))
+
         def work():
             try:
-                r = fn(logfn)
+                with mswb.progress_reporter(rep):
+                    r = fn(logfn)
                 self.q.put(("done", r, done))
             except Exception as e:  # noqa: BLE001
                 self.q.put(("err", "%s: %s" % (e.__class__.__name__, e)))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_progress(self, frac, stage, i, n):
+        pct = max(0, min(100, int(round(float(frac) * 100))))
+        try:
+            if self._prog_mode != "determinate":
+                self.prog.stop()
+                self.prog.configure(mode="determinate", maximum=100)
+                self._prog_mode = "determinate"
+            self.prog.configure(value=pct)
+            self.pct_lbl.configure(text=T("prog.percent", pct=pct))
+            stage_txt = ""
+            if stage:
+                key = "prog.stage." + str(stage)
+                stage_txt = T(key, i=i, n=n)
+                if stage_txt == key:
+                    stage_txt = ""
+            if stage_txt:
+                self.status.configure(text=T("prog.status", label=self._run_label,
+                                             stage=stage_txt, pct=pct))
+            else:
+                self.status.configure(text=T("prog.status", label=self._run_label,
+                                             stage="", pct=pct))
+        except tk.TclError:
+            pass
 
     def _poll(self):
         try:
@@ -248,9 +289,16 @@ class App(tk.Tk):
                 item = self.q.get_nowait()
                 if item[0] == "log":
                     self.w("· " + str(item[1]))
+                elif item[0] == "prog":
+                    self._on_progress(item[1], item[2], item[3], item[4])
                 elif item[0] == "done":
                     self.busy = False
                     self.prog.stop()
+                    try:
+                        self.prog.configure(mode="determinate", maximum=100, value=100)
+                        self.pct_lbl.configure(text=T("prog.percent", pct=100))
+                    except tk.TclError:
+                        pass
                     self.status.configure(text=T("status.ready"))
                     if item[2]:
                         try:
@@ -260,6 +308,11 @@ class App(tk.Tk):
                 elif item[0] == "err":
                     self.busy = False
                     self.prog.stop()
+                    try:
+                        self.prog.configure(mode="determinate", value=0)
+                        self.pct_lbl.configure(text="")
+                    except tk.TclError:
+                        pass
                     self.status.configure(text=T("status.error"))
                     self.w("✗ " + item[1])
                     messagebox.showerror(T("dlg.error.title"), item[1])
@@ -274,7 +327,14 @@ class App(tk.Tk):
                  anchor="w").pack(fill="x")
         self.lbl_state = tk.Label(f, text=T("ov.state.checking"), font=FONT, fg="#3a4250",
                                   justify="left", anchor="w", wraplength=930)
-        self.lbl_state.pack(fill="x", pady=(8, 12))
+        self.lbl_state.pack(fill="x", pady=(8, 4))
+
+        arow = ttk.Frame(f)
+        arow.pack(fill="x", pady=(0, 8))
+        self.lbl_auto = ttk.Label(arow, text="", style="Hint.TLabel")
+        self.lbl_auto.pack(side="left")
+        ttk.Button(arow, text=T("auto.btn.settings"),
+                   command=self._open_auto_settings).pack(side="right")
 
         grid = tk.Frame(f)
         grid.pack(fill="x")
@@ -376,7 +436,129 @@ class App(tk.Tk):
             self.lbl_state.configure(text="\n".join(lines))
         except Exception:  # noqa: BLE001
             pass
+        self._refresh_auto_row()
         self._render_guide_state(facts, diag)
+
+    def _refresh_auto_row(self):
+        if getattr(self, "lbl_auto", None) is None:
+            return
+        try:
+            s = mswb.load_settings()
+            txt = i18n.auto_row_text(s, task_registered=task_status())
+            if s.get("auto_enabled") and s.get("last_auto"):
+                txt += "　·　" + T("auto.last", when=s["last_auto"])
+            self.lbl_auto.configure(text=txt)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _open_auto_settings(self):
+        """自动备份与保留数量设置（Windows 计划任务）。"""
+        if self.busy:
+            messagebox.showinfo(T("dlg.busy.title"), T("dlg.busy.msg"))
+            return
+        s = mswb.load_settings()
+        top = tk.Toplevel(self)
+        top.title(T("auto.dlg.title"))
+        top.transient(self)
+        top.grab_set()
+        top.resizable(False, False)
+        box = ttk.Frame(top, padding=(16, 12, 16, 12))
+        box.pack(fill="both", expand=True)
+
+        var_en = tk.BooleanVar(value=bool(s["auto_enabled"]))
+        var_mode = tk.StringVar(value=s["schedule_mode"])
+        var_time = tk.StringVar(value=s["schedule_time"])
+        var_hours = tk.StringVar(value=str(s["interval_hours"]))
+        var_keep = tk.StringVar(value=str(s["keep_max"]))
+
+        ttk.Checkbutton(box, text=T("auto.dlg.enable"), variable=var_en).pack(anchor="w")
+
+        mf = ttk.LabelFrame(box, text=T("auto.dlg.mode"), padding=(10, 6))
+        mf.pack(fill="x", pady=(10, 0))
+        r1 = ttk.Frame(mf)
+        r1.pack(fill="x")
+        ttk.Radiobutton(r1, text=T("auto.dlg.mode.daily"), value="daily",
+                        variable=var_mode).pack(side="left")
+        ttk.Entry(r1, textvariable=var_time, width=8).pack(side="left", padx=(8, 4))
+        ttk.Label(r1, text=T("auto.dlg.at")).pack(side="left")
+        r2 = ttk.Frame(mf)
+        r2.pack(fill="x", pady=(6, 0))
+        ttk.Radiobutton(r2, text=T("auto.dlg.mode.hourly"), value="hourly",
+                        variable=var_mode).pack(side="left")
+        ttk.Spinbox(r2, from_=1, to=23, textvariable=var_hours, width=5).pack(
+            side="left", padx=(8, 4))
+        ttk.Label(r2, text=T("auto.dlg.hours")).pack(side="left")
+
+        kf = ttk.LabelFrame(box, text=T("auto.dlg.keep"), padding=(10, 6))
+        kf.pack(fill="x", pady=(10, 0))
+        kr = ttk.Frame(kf)
+        kr.pack(fill="x")
+        ttk.Spinbox(kr, from_=0, to=999, textvariable=var_keep, width=6).pack(side="left")
+        ttk.Label(kr, text=T("auto.dlg.keep.hint"), style="Hint.TLabel",
+                  wraplength=460, justify="left").pack(side="left", padx=(10, 0))
+
+        task_ok = task_status()
+        ttk.Label(box, text=T("auto.dlg.task",
+                              state=T("auto.task.on") if task_ok else T("auto.task.off")),
+                  style="Hint.TLabel").pack(anchor="w", pady=(10, 0))
+        ttk.Label(box, text=T("auto.dlg.note"), style="Hint.TLabel", wraplength=520,
+                  justify="left").pack(anchor="w", pady=(4, 0))
+
+        bar = ttk.Frame(box)
+        bar.pack(fill="x", pady=(12, 0))
+
+        def save():
+            import re as _re
+            t = var_time.get().strip()
+            hrs_s = var_hours.get().strip()
+            keep_s = var_keep.get().strip()
+            mode = var_mode.get()
+            if mode == "daily" and not _re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
+                messagebox.showwarning(T("auto.dlg.title"), T("auto.dlg.valid.time"), parent=top)
+                return
+            try:
+                hrs = int(hrs_s)
+                if not (1 <= hrs <= 23):
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning(T("auto.dlg.title"), T("auto.dlg.valid.hours"), parent=top)
+                return
+            try:
+                keep = int(keep_s)
+                if not (0 <= keep <= 999):
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning(T("auto.dlg.title"), T("auto.dlg.valid.keep"), parent=top)
+                return
+            patch = {"auto_enabled": bool(var_en.get()), "schedule_mode": mode,
+                     "schedule_time": t, "interval_hours": hrs, "keep_max": keep}
+            try:
+                saved = mswb.save_settings(patch)
+            except OSError as e:
+                messagebox.showerror(T("auto.dlg.title"), str(e), parent=top)
+                return
+            top.destroy()
+            self.refresh_quick()
+            try:
+                reg = apply_schedule(saved)
+            except RuntimeError as e:
+                messagebox.showerror(T("auto.dlg.title"),
+                                     T("auto.dlg.sched_fail", err=e))
+                self._refresh_auto_row()
+                return
+            status = i18n.auto_status_text(saved, reg)
+            if not saved.get("auto_enabled") or reg:
+                pass
+            last = saved.get("last_auto") or T("auto.last.never")
+            messagebox.showinfo(
+                T("auto.dlg.saved.title"),
+                T("auto.dlg.saved.msg", status=status,
+                  task=T("auto.task.on") if reg else T("auto.task.off"), last=last))
+            self._refresh_auto_row()
+
+        ttk.Button(bar, text=T("dlg.cancel"), command=top.destroy).pack(side="right")
+        ttk.Button(bar, text=T("auto.dlg.save"), style="Accent.TButton",
+                   command=save).pack(side="right", padx=8)
 
     # ---------------- 使用指引页 ----------------
     def _build_guide(self):
@@ -521,6 +703,7 @@ class App(tk.Tk):
             "rollback": self.quick_rollback,
             "mark": self.quick_mark,
             "doctor": self._show_doctor,
+            "auto": self._open_auto_settings,
         }.get(self._guide_action or "")
         if fn:
             fn()
@@ -1374,6 +1557,108 @@ def close_whiteboard():
     return not whiteboard_running()
 
 
+TASK_NAME = mswb.AUTO_TASK_NAME
+
+
+def _decode_proc(r):
+    raw = (r.stderr or r.stdout or b"")
+    for enc in ("mbcs", "oem", "utf-8"):
+        try:
+            return raw.decode(enc, "replace").strip()
+        except LookupError:
+            continue
+    return raw.decode("utf-8", "replace").strip()
+
+
+def task_status():
+    """Windows 计划任务是否已注册：优先看任务文件，读不到时再查询 schtasks。"""
+    if os.name != "nt":
+        return False
+    try:
+        tf = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                          "System32", "Tasks", TASK_NAME)
+        if os.path.isfile(tf):
+            return True
+        if os.path.isdir(os.path.dirname(tf)):
+            return False        # 任务目录可读且其中没有该任务
+    except OSError:
+        pass
+    try:
+        r = subprocess.run(["schtasks", "/Query", "/TN", TASK_NAME],
+                           capture_output=True, timeout=15, creationflags=NO_WINDOW)
+        return r.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def task_command():
+    """计划任务要执行的命令行：打包后的 exe 或当前 Python + 脚本，均带 --auto-backup。"""
+    if getattr(sys, "frozen", False):
+        return '"%s" --auto-backup' % sys.executable
+    return '"%s" "%s" --auto-backup' % (sys.executable, os.path.abspath(__file__))
+
+
+def schedule_args(settings, enabled=True):
+    """构造创建计划任务的 schtasks 参数；未启用时返回 None。"""
+    if not enabled:
+        return None
+    if settings.get("schedule_mode") == "hourly":
+        try:
+            n = int(settings.get("interval_hours") or 1)
+        except (TypeError, ValueError):
+            n = 1
+        n = max(1, min(23, n))
+        sched = ["/SC", "HOURLY", "/MO", str(n)]
+    else:
+        sched = ["/SC", "DAILY", "/ST", settings.get("schedule_time") or "12:00"]
+    return ["schtasks", "/Create", "/TN", TASK_NAME, "/TR", task_command(), "/F"] + sched
+
+
+def apply_schedule(settings):
+    """按设置注册或移除计划任务。失败抛出 RuntimeError(说明)；返回任务是否已注册。"""
+    if os.name != "nt":
+        if settings.get("auto_enabled"):
+            raise RuntimeError("Windows Task Scheduler is unavailable on this system")
+        return False
+    if not settings.get("auto_enabled"):
+        if task_status():
+            r = subprocess.run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
+                               capture_output=True, timeout=20, creationflags=NO_WINDOW)
+            if r.returncode != 0:
+                raise RuntimeError(_decode_proc(r) or ("exit %s" % r.returncode))
+        return False
+    args = schedule_args(settings, enabled=True)
+    try:
+        r = subprocess.run(args, capture_output=True, timeout=25, creationflags=NO_WINDOW)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(str(e)) from None
+    if r.returncode != 0:
+        raise RuntimeError(_decode_proc(r) or ("exit %s" % r.returncode))
+    return task_status()
+
+
+def _auto_backup_headless():
+    """由计划任务调用的静默自动备份入口：备份 + 清理旧存档，结果追加到日志文件。"""
+    logp = mswb.auto_backup_log_path()
+    lines = []
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        r = mswb.run_auto_backup(progress=lambda m: lines.append("  " + str(m)))
+        lines.insert(0, "[%s] OK: %s (%d files, %s)"
+                     % (stamp, r["arc"], r["files"], mswb.human_size(r["bytes"])))
+        code = 0
+    except Exception as e:  # noqa: BLE001
+        lines.insert(0, "[%s] FAILED: %s: %s" % (stamp, e.__class__.__name__, e))
+        code = 1
+    try:
+        os.makedirs(os.path.dirname(logp), exist_ok=True)
+        with open(logp, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError:
+        pass
+    return code
+
+
 def list_local_backups():
     """默认备份目录里的所有存档，按时间从新到旧。目录优先，同名 zip 不重复列。"""
     root = mswb.default_out_dir()
@@ -1476,6 +1761,8 @@ def export_svg_of(path, outdir, log):
 
 
 def main():
+    if "--auto-backup" in sys.argv[1:]:
+        sys.exit(_auto_backup_headless())
     i18n.set_lang(i18n.load_lang())
     app = App()
     app.mainloop()
