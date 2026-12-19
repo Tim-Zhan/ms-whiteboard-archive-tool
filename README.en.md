@@ -76,9 +76,9 @@ Verified versions: `Microsoft.Whiteboard 20.11214.5532.0` and `52.10201.5809.0`.
 
 Because the app exposes no file-level entry, "export whiteboard data and import it back into the official app" can only be done store-wide: save the complete local data, and write the complete data back when needed. "Save Archive / Restore Archive / Export Migration Pack / Import Migration Pack" implement exactly that flow.
 
-Since 2.6.0 the tool can also **merge** two local libraries of the same version (`20.11214.x`) into one ("Merge Archives" tab / `mswb merge`). The whiteboard list lives inside the `SURFACE-159.50` LevelDB store on two linked-list pages: the gallery row chain (page `0x1c63b4`, each row node is one gallery card) and the whiteboard record chain (page `0x1c6404`); every node points via 8-byte object IDs to its board's metadata, GUID, edit time and content objects. Merging takes one archive as the base, adds the objects unique to the other, moves every "same ID, different content" object to a fresh ID range (rewriting all pointers), and re-wires both chains. The merged gallery then lists every whiteboard from both sides and each opens with its own content (ink, text, ...) — verified against the official app offline.
+Since 2.6.0 the tool can also **merge** two local libraries of the same version (`20.11214.x`) into one ("Merge Archives" tab / `mswb merge`). The whiteboard list lives inside the `SURFACE-159.50` LevelDB store on two linked-list pages: the gallery row chain (page `0x1c63b4`, each row node is one gallery card) and the whiteboard record chain (page `0x1c6404`); every node points via 8-byte object IDs to its board's metadata, GUID, edit time and content objects. Merging takes one archive as the base, adds the objects unique to the other, moves every "same ID, different content" object to a fresh ID range (rewriting all pointers), and re-wires both chains. The merged gallery then lists every whiteboard from both sides and each opens with its own content (ink, text, ...) — verified in the official app.
 
-Limits: single-whiteboard export/import is still not supported (the app has no such entry); if both archives edited the same base whiteboard differently, Archive A (base) wins, and per-object merging of edits to one whiteboard is not attempted.
+Limits: single-whiteboard export/import is still not supported (the app has no such entry); if both archives edited the same base whiteboard differently, Archive A (base) wins, and per-object merging of edits to one whiteboard is not attempted. Archives in the older layout (saved under 52.x) are rejected with a hint: open that library once in the installed Whiteboard and create or edit a whiteboard — the app upgrades it to the current layout automatically.
 
 ### 1.3 `.whiteboard` files belong to the web version
 
@@ -92,7 +92,7 @@ Limits: single-whiteboard export/import is still not supported (the app has no s
 
 ## 2. Features
 
-Double-click `MSWB存档工具.exe` to start. It opens on the Overview tab with six common operations.
+Double-click `MSWB存档工具.exe` to start. It opens on the Overview tab with seven common operations.
 
 | Feature | When to use | What it does |
 |---|---|---|
@@ -102,13 +102,14 @@ Double-click `MSWB存档工具.exe` to start. It opens on the Overview tab with 
 | **④ Import Migration Pack** | Target PC | Pick a `.mswbpack`, `.zip` or archive folder → unpack and verify every file → close the app → write to this PC |
 | **⑤ Restore History** | When a write result is not as expected | Lists automatic pre-write backups → pick a time point → close the app → back up current data again → replace the store → verify every file |
 | **⑥ Create Restore Point** | Before major changes | Immediately copies the current store to `<store>.rollback-<timestamp>`; restorable from ⑤ |
+| **⑦ Merge Two Archives** | You want the whiteboards of two PCs / two archives together | Uses your current Whiteboard data as the base → pick the other archive (zip / migration pack / folder) → merges → asks whether to write to Whiteboard now (current library backed up first). Only one archive to pick and a couple of confirmations; or use the "Merge Archives" tab to pick both archives and only generate a new library |
 | **Auto backup** | Regular unattended archiving | Enable in "Auto Backup Settings…": Windows Task Scheduler runs a full backup in the background on a chosen schedule — every N days (1–365), every N weeks (1–52) on a weekday, or every N months (1–12) on day 1–28 — at a set time; set "archives to keep" (default 10, 0 = unlimited) and the oldest excess archives are pruned after every backup |
 
 The status area shows: number and size of local stores, latest archive, number of restorable history versions, and the auto-backup status (Off / every N days, weekday or day of month with run time · keep N archives · last auto backup time) with an "Auto Backup Settings…" button.
 
 ### Merge Two Archives (new in 2.6.0)
 
-The "Merge Archives" tab combines two independently used Whiteboard libraries (for example two PCs, or an older archive and the current library) into one:
+The easiest way is **⑦ Merge Two Archives** on the Overview tab: your current Whiteboard data is used as the base automatically, you only pick the other archive, and after merging the tool asks whether to write the result to Whiteboard right away. To pick both archives yourself (for example merging two old archives), use the "Merge Archives" tab:/n/nThe "Merge Archives" tab combines two independently used Whiteboard libraries (for example two PCs, or an older archive and the current library) into one:
 
 | Step | What it does |
 |---|---|
@@ -261,7 +262,7 @@ The app's local data is one LevelDB object store: each whiteboard's objects cros
 The "Merge Archives" tab / `mswb merge` combines two independently used archives into one. In the merged library, the Microsoft Whiteboard gallery lists all whiteboards from both sides, each with its original content (ink, text, ...), openable and editable.
 
 - **Inputs**: backup archive folder / zip, migration pack `.mswbpack`, or a `SURFACE-159.50` store folder under `LocalState`; neither input is modified.
-- **Requirement**: both archives must come from the same Whiteboard version (`20.11214.x`); an older-format store is rejected with an error.
+- **Requirement**: both archives must use the same layout generation (current `20.11214.x`); an archive in the older layout (saved under `52.x`) is rejected with a hint — open it once in the installed Whiteboard, create or edit a whiteboard so the app upgrades it, save it, then merge.
 - **Rules**: Archive A is the base and objects unique to Archive B are added; objects that share an ID with the base but differ in content (random GUIDs, chain pointers, timestamps, ...) are moved to a fresh ID range with every pointer rewritten; then the gallery row chain and the record chain are re-wired. B's duplicate copy of the base-board row (created when B migrated the base library) is not linked into the gallery, so no duplicate base card appears.
 - **Limit**: if both sides edited the same base whiteboard differently, Archive A (base) wins; per-object merging of edits to one whiteboard is not attempted.
 - **Writing to this PC**: as with restore, the current library is first saved as `<store>.pre-restore-<timestamp>` and then replaced, so "⑤ Restore History" can always roll back.
@@ -386,7 +387,8 @@ MSWB-存档工具/
 
 Installers for every version are on [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases).
 
-- **2.6.0** | 2026-12-19 — Added "Merge Archives": combine two independent local libraries into one; the merged gallery lists every whiteboard from both sides and each opens with its own ink / text content (verified offline in the official app). New "Merge Archives" tab (English / 简体中文), a 14th built-in guide scenario, and the `merge` command (inputs: backup archive / zip / migration pack / store folder; `--apply --yes` writes to this PC with an automatic backup). Outdated "merging is not supported" texts on the Overview page and in the docs were updated.
+- **2.6.1** | 2026-12-19 — Merging now checks the storage-layout generation of both archives: an archive in the older layout (saved under 52.x) gets a clear message guiding you to open it once in the installed Whiteboard and create / edit a whiteboard (auto-upgrade), instead of producing a library the app cannot open. Added a 7th big button on the Overview tab, "⑦ Merge Two Archives": your current Whiteboard data is used as the base automatically, you only pick the other archive (zip or folder), and after merging a single prompt offers to write the result to Whiteboard right away. The "tested offline" wording was corrected (it works both online and offline).
+- **2.6.0** | 2026-12-19 — Added "Merge Archives": combine two independent local libraries into one; the merged gallery lists every whiteboard from both sides and each opens with its own ink / text content (verified in the official app). New "Merge Archives" tab (English / 简体中文), a 14th built-in guide scenario, and the `merge` command (inputs: backup archive / zip / migration pack / store folder; `--apply --yes` writes to this PC with an automatic backup). Outdated "merging is not supported" texts on the Overview page and in the docs were updated.
 - **2.5.2** | 2026-12-19 — Auto-backup schedule is now in days, weeks or months: hourly mode is removed; choose every N days, every N weeks on a weekday, or every N months on day 1–28, each with a run time. Existing hourly settings are migrated to daily on load.
 - **2.5.1** | 2026-12-19 — Documentation and wording cleanup: the English and Chinese READMEs, the usage guide and in-app messages are now written for users; the English README gained navigation, a table of contents and links, and uses English UI screenshots.
 - **2.5.0** | 2026-12-19 — Added progress display: Save / Restore Archive, export / import migration pack, Restore History, Create Restore Point, Compatibility Check, pack / unpack, whiteboard rendering and exports now show the current stage, file index and percentage at the bottom. Added scheduled auto backup and retention: in "Auto Backup Settings…" choose daily at a set time or every 1–23 hours; Windows Task Scheduler runs a full backup in the background and keeps only the latest N archives (default 10, 0 = unlimited; the archive just created is kept). The Guide gained an "Auto Backup & Retention" scenario (13 in total).
