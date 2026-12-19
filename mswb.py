@@ -61,7 +61,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -1276,7 +1276,9 @@ def _asset_files(dbdir):
 # 两份来自同一底库的存档会大面积“同号不同值”（随机 GUID、next/prev 指针、时间戳），
 # 所以融合按三步做：
 #   1) 对象并集 + 撞号重映射：B（extra）里与 A（base）同号但内容不同的对象整棵搬到
-#      新号段（不动点迭代，指针同步改写）。两页的骨架对象、底库对象（ID<0x1e6210）不搬。
+#      新号段（不动点迭代，指针同步改写）。两页的骨架对象（_MRG_CORE）与底库对象
+#      （ID<0x1e6210）不搬；底库对象若也大面积同号不同值，说明两份存档不是同一来源，
+#      会直接报错中止（见 _merge_kv 末尾的保护冲突检查）。
 #   2) 行链拼接：A 的行全部保留；B 的链首行是 B 迁移底库时自己复制的“底板副本”
 #      （在 A 里没有对应行），不接进图库，否则会多出一张重复的底板卡片；B 其余行
 #      接在 A 的链首行之后。原生布局：链首行之后第一个节点是唯一的 73 字节/0x61
@@ -1284,7 +1286,7 @@ def _asset_files(dbdir):
 #      [9]=记录），prev 反向成环，尾节点的 next 指回链首行。
 #   3) 记录链重排（头节点后第一个是 73 字节/0x65，其余 81 字节/0xE5）、表头持有者
 #      计数（0x1c63a3 末尾 u32）与 key0 水位（b"\0"*8）同步刷新，写进新 .log 并更新 MANIFEST。
-# 实测（官方 20.11214.5532，断网后台运行）：融合后的库在图库里同时列出双方全部白板，
+# 实测（官方 20.11214.5532）：融合后的库在图库里同时列出双方全部白板，
 # 逐张打开后各自的手写内容都在。
 _MRG_CORE = frozenset((0x1c63a3, 0x1c63b4, 0x1c6404, 0x1c63c7, 0x1c63d7, 0x1c6415,
                        0x1c6905, 0x1e4fd5))
@@ -1357,6 +1359,16 @@ def _mrg_q(v, idx):
     return struct.unpack_from("<Q", v, idx * 8)[0]
 
 
+def _mrg_gen(objs):
+    """判断本地库的白板列表布局代：“modern”（当前 20.11214.x 在用的布局，记录页头节点
+    0x1c6905 是 81 字节/0xE5 哨兵）还是“legacy”（较早版本留下的布局：0x1c6905 本身就是
+    一个 73 字节/0x65 的记录节点，行/记录的组织与索引方式不同）。两代的对象图不能直接混合。"""
+    v = objs.get(0x1c6905)
+    if v is None:
+        return "unknown"
+    return "legacy" if len(v) == 73 else "modern"
+
+
 def _merge_kv(A, B, log=None):
     """核心融合：A=底库（base），B=要并进来的库（extra）。返回 (puts, info)。"""
     log = log or (lambda m: None)
@@ -1367,6 +1379,15 @@ def _merge_kv(A, B, log=None):
     for tag, objs in (("底库", objsA), ("待并入库", objsB)):
         if _MRG_ROW_ANCHOR not in objs or _MRG_REC_HEAD not in objs:
             raise RuntimeError("%s不是这份白板版本（20.11214.x）的本地库：缺少白板列表页对象" % tag)
+    gen_a = _mrg_gen(objsA)
+    gen_b = _mrg_gen(objsB)
+    if gen_a != gen_b:
+        legacy = "底库存档" if gen_a == "legacy" else "待并入库"
+        raise RuntimeError(
+            "两份存档的存储布局不同：%s 是较早版本的白板数据（旧版列表布局），另一份是当前版本（20.11214.x）的数据，"
+            "不能直接融合。请先用已安装的 Microsoft Whiteboard 打开较早版本的那份库并新建或编辑一块白板（应用会自动"
+            "升级为当前布局），保存后再融合；若两份存档原本来自不同电脑或不同次安装的底库，升级后仍可能因底库来源不同而无法融合。"
+            % legacy)
     idsB = set(objsB)
     wmA = struct.unpack_from("<Q", A[_MRG_KEY0], 0)[0]
     wmB = struct.unpack_from("<Q", B[_MRG_KEY0], 0)[0]
@@ -1538,14 +1559,18 @@ def _merge_kv(A, B, log=None):
             # 原生布局：链首行之后第一个节点是唯一的 73B/0x61 短节点（[8]=记录），
             # 其余都是 81B/0xE1（[8]=prev、[9]=记录）。图库按 next 顺序列出卡片。
             short_node = (idx == 1)
+            if (len(v) not in (73, 81) or (_mrg_q(v, 0) >> 8) != _MRG_ROW_PAGE
+                    or (v[0] & 0xFF) not in (0xE1, 0x61)):
+                raise RuntimeError(
+                    "两份存档的底库来源不同：对象 %x 在底库存档里不是白板列表的行节点（%d 字节/0x%02x/所属 0x%x），"
+                    "两边对象编号体系不一致，不能直接融合。请确认两份存档来自同一台电脑或同一份底库。"
+                    % (rid, len(v), v[0] if v else 0, _mrg_q(v, 0) >> 8 if len(v) >= 8 else 0))
             if len(v) == 81:
                 rec = _mrg_q(v, 9) >> 8
                 tail = v[80:81]
-            elif len(v) == 73:
+            else:
                 rec = _mrg_q(v, 8) >> 8
                 tail = v[72:73]
-            else:
-                raise RuntimeError("行节点 %x 长度异常：%d" % (rid, len(v)))
             base = bytearray(v[:64])
             own = _mrg_q(v, 0) >> 8
             struct.pack_into("<Q", base, 0, (own << 8) | (0x61 if short_node else 0xE1))
@@ -1575,12 +1600,16 @@ def _merge_kv(A, B, log=None):
             nxt = merged5[idx + 1] if idx + 1 < m else _MRG_REC_HEAD
             prv = merged5[idx - 1] if idx > 0 else _MRG_REC_HEAD
             newest = (idx == 0)
+            if (len(v) not in (73, 81) or (_mrg_q(v, 0) >> 8) != _MRG_REC_PAGE
+                    or (v[0] & 0xFF) not in (0xE5, 0x65)):
+                raise RuntimeError(
+                    "两份存档的底库来源不同：对象 %x 在底库存档里不是白板记录链的节点（%d 字节/0x%02x/所属 0x%x），"
+                    "两边对象编号体系不一致，不能直接融合。请确认两份存档来自同一台电脑或同一份底库。"
+                    % (rid, len(v), v[0] if v else 0, _mrg_q(v, 0) >> 8 if len(v) >= 8 else 0))
             if len(v) == 81:
                 tail = v[80:81]
-            elif len(v) == 73:
-                tail = v[72:73]
             else:
-                raise RuntimeError("记录节点 %x 长度异常：%d" % (rid, len(v)))
+                tail = v[72:73]
             base = bytearray(v[:72])
             own = _mrg_q(v, 0) >> 8
             struct.pack_into("<Q", base, 0, (own << 8) | (0x65 if newest else 0xE5))
