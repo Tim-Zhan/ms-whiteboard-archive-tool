@@ -120,12 +120,14 @@ class App(tk.Tk):
         self.tab_quick = ttk.Frame(self.nb, padding=10)
         self.tab_guide = ttk.Frame(self.nb, padding=10)
         self.tab_backup = ttk.Frame(self.nb, padding=10)
+        self.tab_merge = ttk.Frame(self.nb, padding=10)
         self.tab_store = ttk.Frame(self.nb, padding=10)
         self.tab_file = ttk.Frame(self.nb, padding=10)
         self.tab_conv = ttk.Frame(self.nb, padding=10)
         self.nb.add(self.tab_quick, text=T("tab.overview"))
         self.nb.add(self.tab_guide, text=T("tab.guide"))
         self.nb.add(self.tab_backup, text=T("tab.backup"))
+        self.nb.add(self.tab_merge, text=T("tab.merge"))
         self.nb.add(self.tab_store, text=T("tab.store"))
         self.nb.add(self.tab_file, text=T("tab.file"))
         self.nb.add(self.tab_conv, text=T("tab.conv"))
@@ -133,12 +135,13 @@ class App(tk.Tk):
         self._build_quick()
         self._build_guide()
         self._build_backup()
+        self._build_merge()
         self._build_store()
         self._build_file()
         self._build_conv()
 
         self.bind_all("<Control-Tab>", self._next_tab)
-        for _i in range(6):
+        for _i in range(len(self.nb.tabs())):
             self.bind_all("<Alt-Key-%d>" % (_i + 1),
                           lambda e, i=_i: self.nb.select(i))
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab_change)
@@ -1585,6 +1588,137 @@ class App(tk.Tk):
             self.var_arc.set(root)
 
         self.run(job, T("adv.conv.run.unpack"), done)
+
+
+    # ---------------- 融合两份存档 ----------------
+    def _build_merge(self):
+        f = self.tab_merge
+        tk.Label(f, text=T("merge.heading"), font=("Microsoft YaHei UI", 15, "bold"),
+                 anchor="w").pack(fill="x")
+        ttk.Label(f, text=T("merge.hint"), style="Hint.TLabel", wraplength=940,
+                  justify="left").pack(anchor="w", pady=(4, 10))
+
+        box = ttk.LabelFrame(f, text=T("merge.box"), padding=10)
+        box.pack(fill="x")
+        self.var_merge_a = tk.StringVar()
+        self.var_merge_b = tk.StringVar()
+        self.var_merge_out = tk.StringVar()
+        rows = (("merge.label.a", self.var_merge_a, self.pick_merge_a_dir, self.pick_merge_a_zip),
+                ("merge.label.b", self.var_merge_b, self.pick_merge_b_dir, self.pick_merge_b_zip))
+        for i, (key, var, cmd_dir, cmd_zip) in enumerate(rows):
+            r = ttk.Frame(box)
+            r.pack(fill="x", pady=(0 if i == 0 else 8, 0))
+            ttk.Label(r, text=T(key), width=17).pack(side="left")
+            ttk.Entry(r, textvariable=var).pack(side="left", fill="x", expand=True)
+            ttk.Button(r, text=T("merge.btn.dir"), command=cmd_dir).pack(side="left", padx=(6, 0))
+            ttk.Button(r, text=T("merge.btn.zip"), command=cmd_zip).pack(side="left", padx=(4, 0))
+        r3 = ttk.Frame(box)
+        r3.pack(fill="x", pady=(8, 0))
+        ttk.Label(r3, text=T("merge.label.out"), width=17).pack(side="left")
+        ttk.Entry(r3, textvariable=self.var_merge_out).pack(side="left", fill="x", expand=True)
+        ttk.Button(r3, text=T("merge.btn.dir"), command=self.pick_merge_out).pack(side="left", padx=(6, 0))
+
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(10, 0))
+        ttk.Button(bar, text=T("merge.btn.run"), style="Accent.TButton",
+                   command=self.do_merge).pack(side="left")
+        ttk.Button(bar, text=T("merge.btn.apply"),
+                   command=self.do_apply_merge).pack(side="left", padx=8)
+        ttk.Button(bar, text=T("merge.btn.open"),
+                   command=self.open_merge_out).pack(side="left")
+        self.lbl_merge_res = ttk.Label(f, text="", style="Hint.TLabel", wraplength=940,
+                                       justify="left")
+        self.lbl_merge_res.pack(anchor="w", pady=(10, 0))
+        ttk.Label(f, text=T("merge.note"), style="Hint.TLabel", wraplength=940,
+                  justify="left").pack(anchor="w", pady=(8, 0))
+
+    def _pick_merge_file(self, var):
+        p = filedialog.askopenfilename(
+            title=T("merge.dlg.zip"),
+            filetypes=[(T("merge.ft.zip"), "*.zip *.mswbpack"),
+                       (T("merge.ft.man"), "manifest.json"),
+                       (T("adv.backup.ft.all"), "*.*")])
+        if not p:
+            return
+        if os.path.basename(p).lower() == "manifest.json":
+            p = os.path.dirname(p)
+        var.set(p)
+
+    def pick_merge_a_dir(self):
+        p = filedialog.askdirectory(title=T("merge.dlg.dir"))
+        if p:
+            self.var_merge_a.set(p)
+
+    def pick_merge_a_zip(self):
+        self._pick_merge_file(self.var_merge_a)
+
+    def pick_merge_b_dir(self):
+        p = filedialog.askdirectory(title=T("merge.dlg.dir"))
+        if p:
+            self.var_merge_b.set(p)
+
+    def pick_merge_b_zip(self):
+        self._pick_merge_file(self.var_merge_b)
+
+    def pick_merge_out(self):
+        p = filedialog.askdirectory(title=T("merge.dlg.out"))
+        if p:
+            self.var_merge_out.set(p)
+
+    def open_merge_out(self):
+        p = self.var_merge_out.get().strip().strip('"')
+        if p and os.path.exists(p):
+            self._open(p)
+        else:
+            messagebox.showinfo(T("dlg.ok"), T("merge.tip.need_out"))
+
+    def do_merge(self):
+        a = self.var_merge_a.get().strip().strip('"')
+        b = self.var_merge_b.get().strip().strip('"')
+        if not a or not b:
+            messagebox.showinfo(T("dlg.ok"), T("merge.tip.empty"))
+            return
+        if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+            messagebox.showinfo(T("dlg.ok"), T("merge.tip.same"))
+            return
+        out = self.var_merge_out.get().strip().strip('"') or None
+
+        def job(log):
+            return mswb.do_merge(a, b, out=out, log=log)
+
+        def done(r):
+            self.var_merge_out.set(r["out"])
+            try:
+                self.lbl_merge_res.configure(text=T("merge.res", path=r["out"], cards=r["cards"],
+                                                     remapped=r["remapped"], puts=r["puts"]))
+            except tk.TclError:
+                pass
+            self.w(T("merge.done.log", path=r["out"], cards=r["cards"], remapped=r["remapped"]))
+            messagebox.showinfo(T("merge.done.title"),
+                                T("merge.done.msg", path=r["out"], cards=r["cards"],
+                                  remapped=r["remapped"]))
+
+        self.run(job, T("merge.run"), done)
+
+    def do_apply_merge(self):
+        p = self.var_merge_out.get().strip().strip('"')
+        if not p or not mswb._looks_like_merge_store(p):
+            messagebox.showinfo(T("dlg.ok"), T("merge.tip.need_out"))
+            return
+        if not self._ensure_closed():
+            return
+        if not messagebox.askyesno(T("merge.apply.title"), T("merge.apply.msg", path=p)):
+            return
+
+        def job(log):
+            return mswb.apply_merged_store(p, yes=True, log=log)
+
+        def done(r):
+            self.refresh_quick()
+            messagebox.showinfo(T("merge.apply.ok_title"),
+                                T("merge.apply.ok_msg", dest=r["dest"], files=r["files"]))
+
+        self.run(job, T("merge.apply.run"), done)
 
 
 # ---------------------------------------------------------------------------
