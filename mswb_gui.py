@@ -333,9 +333,14 @@ class App(tk.Tk):
             self.w("✓ 存档：%s（%d 个文件，%s）" % (arc, idx["files"],
                                                  mswb.human_size(idx["bytes"])))
             ok = not v["problems"]
-            msg = ("存档已创建：\n\n%s\n\n%d 个文件，%s\n校验结果：完好 %d，不符 %d，缺失 %d\n\n%s"
+            extra = ""
+            if not ok:
+                extra = "\n首个问题：%s %s" % (v["problems"][0][0], v["problems"][0][1])
+                for kind, rel in v["problems"][:10]:
+                    self.w("  ! %s：%s" % (kind, rel))
+            msg = ("存档已创建：\n\n%s\n\n%d 个文件，%s\n校验结果：完好 %d，不符 %d，缺失 %d%s\n\n%s"
                    % (arc, idx["files"], mswb.human_size(idx["bytes"]),
-                      v["ok"], v["bad"], v["missing"],
+                      v["ok"], v["bad"], v["missing"], extra,
                       "存档校验通过，可以使用。" if ok else "存档校验未通过，请勿使用，并将上述信息提交至项目 issue。"))
             if messagebox.askyesno("存档已创建", msg + "\n\n是否打开存档目录？"):
                 self._open(arc)
@@ -384,8 +389,8 @@ class App(tk.Tk):
         def job(log):
             v = mswb.do_verify(path)
             if v["problems"]:
-                raise RuntimeError("存档校验未通过（不符 %d，缺失 %d），已中止。"
-                                   % (v["bad"], v["missing"]))
+                raise RuntimeError("存档校验未通过（%d 项问题，如：%s：%s），已中止。"
+                                   % (len(v["problems"]), v["problems"][0][0], v["problems"][0][1]))
             return mswb.do_restore(path, yes=True, progress=log)
 
         def done(res):
@@ -415,7 +420,7 @@ class App(tk.Tk):
         self._apply(c["path"], "还原")
 
     def quick_pack(self):
-        cands = [c for c in list_local_backups() if c["kind"] == "目录"]
+        cands = list_local_backups()
         if not cands:
             messagebox.showinfo("无可用存档", "请先执行 ① 保存存档。")
             return
@@ -558,32 +563,34 @@ class App(tk.Tk):
         self.run(job, "正在恢复", done)
 
     def _show_doctor(self):
-        try:
-            r = mswb.doctor()
-        except Exception as e:  # noqa: BLE001
-            messagebox.showwarning("检查失败", str(e))
-            return
-        lines = []
-        for s in r["stores"]:
-            lines.append("%s / %s" % (s["package"].split("_")[0], s["name"]))
-            lines.append("　文件 %d（ldb %d），%s" % (s["files"], s["ldb"],
-                                                mswb.human_size(s["bytes"])))
-            lines.append("　键 %s 个，比较器 %s" % (s["keys"], s["comparator"] or "未读取到"))
-            if s["log"]:
-                lines.append("　日志 %s：%d 条，%s" % (
-                    s["log"], s["log_records"],
-                    "日志完整" if s["log_clean"] else "日志尾部不完整（按 LevelDB 规则丢弃截断记录）"))
+        def job(log):
+            return mswb.doctor(progress=log)
+
+        def done(r):
+            lines = []
+            for s in r["stores"]:
+                lines.append("%s / %s" % (s["package"].split("_")[0], s["name"]))
+                lines.append("　文件 %d（ldb %d），%s" % (s["files"], s["ldb"],
+                                                    mswb.human_size(s["bytes"])))
+                lines.append("　键 %s 个，比较器 %s" % (s["keys"], s["comparator"] or "未读取到"))
+                if s["log"]:
+                    lines.append("　日志 %s：%d 条，%s" % (
+                        s["log"], s["log_records"],
+                        "日志完整" if s["log_clean"] else "日志尾部不完整（按 LevelDB 规则丢弃截断记录）"))
+                else:
+                    lines.append("　日志：没有（不影响备份与还原）")
+            vers = "、".join(sorted({v["version"] for v in r["versions"] if v["version"]})) or "未知"
+            if r["warnings"]:
+                body = "注意事项（%d 条）：\n\n%s" % (len(r["warnings"]),
+                                                "\n".join("· " + w for w in r["warnings"]))
             else:
-                lines.append("　日志：没有（不影响备份与还原）")
-        vers = "、".join(sorted({v["version"] for v in r["versions"] if v["version"]})) or "未知"
-        if r["warnings"]:
-            body = "注意事项（%d 条）：\n\n%s" % (len(r["warnings"]), "\n".join("· " + w for w in r["warnings"]))
-        else:
-            body = "全部检查项正常。"
-        messagebox.showinfo(
-            "兼容性检查",
-            "应用版本：%s\n已验证版本：%s\n\n%s\n\n%s"
-            % (vers, r["tested"], "\n".join(lines) or "（未检测到白板数据）", body))
+                body = "全部检查项正常。"
+            messagebox.showinfo(
+                "兼容性检查",
+                "应用版本：%s\n已验证版本：%s\n\n%s\n\n%s"
+                % (vers, r["tested"], "\n".join(lines) or "（未检测到白板数据）", body))
+
+        self.run(job, "正在检查兼容性", done)
 
     def _show_about(self):
         top = tk.Toplevel(self)
@@ -733,9 +740,19 @@ class App(tk.Tk):
             return mswb.do_restore(arc, yes=True, force=False, progress=log)
 
         def done(r):
+            lines = []
+            bad = 0
             for x in r:
                 self.w("✓ %s → %s（%d 个文件）" % (x["store"], x["dest"], x["files"]))
-            messagebox.showinfo("恢复完成", "已恢复。若应用仍显示旧内容，请完全退出后重新启动。")
+                lines.append("%s\n　%d 个文件，复核 %d 一致 / %d 不符"
+                             % (x["dest"], x["files"],
+                                x.get("checked", 0) - x.get("bad", 0), x.get("bad", 0)))
+                bad += x.get("bad", 0)
+            messagebox.showinfo(
+                "恢复完成" if not bad else "恢复完成（部分文件校验不符）",
+                "\n\n".join(lines) +
+                "\n\n已恢复。若应用仍显示旧内容，请完全退出后重新启动；"
+                "如结果不符预期，可使用 ⑤ 恢复历史版本。")
 
         self.run(job, "正在恢复", done)
 
@@ -831,7 +848,7 @@ class App(tk.Tk):
 
     def open_export_dir(self):
         if self.export_dir and os.path.isdir(self.export_dir):
-            os.startfile(self.export_dir)
+            self._open(self.export_dir)
         else:
             messagebox.showinfo("提示", "尚未导出，或目录不存在。")
 
@@ -1178,7 +1195,8 @@ def whiteboard_running():
                            creationflags=NO_WINDOW)
         return "WhiteboardWRT" in (r.stdout or "")
     except Exception:  # noqa: BLE001
-        return False
+        # 无法确认应用是否已退出时按“仍在运行”处理，避免在未确认关闭的情况下写入数据
+        return True
 
 
 def close_whiteboard():
@@ -1278,7 +1296,7 @@ def export_any(path, outdir, log):
             f.write("\n".join(txts))
         made.append(tp)
     for bid, kind, raw in wb.media():
-        mp = os.path.join(outdir, "%s-%s.%s" % (stem, bid[:8], kind))
+        mp = os.path.join(outdir, mswb.media_export_name(stem, bid, kind))
         with open(mp, "wb") as f:
             f.write(raw)
         made.append(mp)
