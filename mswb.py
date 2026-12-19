@@ -56,7 +56,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.3.6"
+VERSION = "2.4.0"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -290,28 +290,45 @@ def leveldb_comparator(dbdir):
     return None
 
 
-def doctor(progress=None):
+def _is_en(lang):
+    return str(lang or "").lower().startswith("en")
+
+
+def _pick(lang, zh, en):
+    return en if _is_en(lang) else zh
+
+
+def doctor(progress=None, lang="zh-CN"):
     """兼容性自检：换版本前后先跑这个，看工具还能不能认这套数据。"""
     log = progress or (lambda m: None)
     res = {"versions": app_versions(), "stores": [], "warnings": [],
            "tested": " / ".join(TESTED_VERSIONS),
            "tested_list": list(TESTED_VERSIONS)}
+    tr = lambda zh, en: _pick(lang, zh, en)
     vers = {v["version"] for v in res["versions"] if v["version"]}
     if not res["versions"]:
-        res["warnings"].append("未检测到 Microsoft Whiteboard 应用包：可能未安装，或包名、安装方式发生变化")
+        res["warnings"].append(tr(
+            "未检测到 Microsoft Whiteboard 应用包：可能未安装，或包名、安装方式发生变化",
+            "No Microsoft Whiteboard app package detected: it may not be installed, "
+            "or the package name / install method changed"))
     elif vers and not (vers & set(TESTED_VERSIONS)):
-        res["warnings"].append(
+        res["warnings"].append(tr(
             "当前版本为 %s；已完成全流程验证的版本为 %s。若存储结构未变，通常仍可使用。"
             "请检查以下读数：库能读取且存在 .ldb 文件"
-            % ("/".join(sorted(vers)), "、".join(TESTED_VERSIONS)))
+            % ("/".join(sorted(vers)), "、".join(TESTED_VERSIONS)),
+            "Current version is %s; fully verified versions are %s. If the storage layout is "
+            "unchanged it usually still works. Check the readings below: stores are readable "
+            "and contain .ldb files" % ("/".join(sorted(vers)), ", ".join(TESTED_VERSIONS))))
 
     stores = find_stores()
     if not stores:
-        res["warnings"].append(
+        res["warnings"].append(tr(
             "未找到本地库目录：该版本可能变更了存储位置或方式，请勿备份或覆盖，"
-            "并将以下信息提交至项目 issue")
+            "并将以下信息提交至项目 issue",
+            "No local store folder found: this version may have changed where or how data is "
+            "stored. Do not back up or overwrite; report the information below as a project issue"))
     for s in stores:
-        log("检查 %s / %s …" % (s["package"], s["name"]))
+        log(tr("检查 %s / %s …", "Checking %s / %s …") % (s["package"], s["name"]))
         item = {"package": s["package"], "name": s["name"], "path": s["path"],
                 "files": len([f for f in os.listdir(s["path"])
                               if os.path.isfile(os.path.join(s["path"], f))]),
@@ -322,32 +339,49 @@ def doctor(progress=None):
             item["keys"], item["max_seq"] = len(kv), seq
         except Exception as e:  # noqa: BLE001
             item["keys"], item["max_seq"] = None, None
-            res["warnings"].append("%s 读不出来（%s）：存储格式可能变了，备份仍可用"
-                                   % (s["name"], e))
+            res["warnings"].append(tr(
+                "%s 读不出来（%s）：存储格式可能变了，备份仍可用" % (s["name"], e),
+                "%s could not be read (%s): the storage format may have changed; "
+                "backup still works" % (s["name"], e)))
         logname = pick_log(s["path"])
         item["log"] = logname
         if logname:
             recs, clean = journal_scan(os.path.join(s["path"], logname))
             item["log_records"], item["log_clean"] = recs, clean
             if not clean:
-                res["warnings"].append("%s 的日志尾部存在不完整记录（可能由上次异常退出导致）；"
-                                       "读取时将按 LevelDB 规则忽略不完整记录" % s["name"])
+                res["warnings"].append(tr(
+                    "%s 的日志尾部存在不完整记录（可能由上次异常退出导致）；"
+                    "读取时将按 LevelDB 规则忽略不完整记录" % s["name"],
+                    "%s has an incomplete record at the end of its log (possibly from an "
+                    "abnormal exit); incomplete records are ignored per LevelDB rules "
+                    "when reading" % s["name"]))
         else:
             item["log_records"], item["log_clean"] = 0, True
-            res["warnings"].append("%s 没有 .log 文件（数据均在 .ldb 中）：不影响备份与还原"
-                                   % s["name"])
+            res["warnings"].append(tr(
+                "%s 没有 .log 文件（数据均在 .ldb 中）：不影响备份与还原" % s["name"],
+                "%s has no .log file (all data is in .ldb): backup and restore are not "
+                "affected" % s["name"]))
         mst = manifest_state(s["path"])
         item["manifest_log"] = (mst or {}).get("log_number")
         if not mst:
-            res["warnings"].append("%s 的 MANIFEST 无法解析：仅可使用整库替换，请勿手工修改数据库" % s["name"])
+            res["warnings"].append(tr(
+                "%s 的 MANIFEST 无法解析：仅可使用整库替换，请勿手工修改数据库" % s["name"],
+                "%s: MANIFEST cannot be parsed; only full-store replacement works — "
+                "do not edit the database by hand" % s["name"]))
         comp = leveldb_comparator(s["path"])
         item["comparator"] = comp
         if comp and "Bytewise" not in comp:
-            res["warnings"].append("%s 使用了非字节序比较器 %s：键值读取结果可能不准确，仅可使用整库替换"
-                                   % (s["name"], comp))
+            res["warnings"].append(tr(
+                "%s 使用了非字节序比较器 %s：键值读取结果可能不准确，仅可使用整库替换"
+                % (s["name"], comp),
+                "%s uses a non-bytewise comparator %s: key-value reads may be inaccurate; "
+                "only full-store replacement works" % (s["name"], comp)))
         if item["nonstandard"]:
-            res["warnings"].append("%s 不符合 SURFACE-* 命名规则，系按兜底规则识别，请确认其确为白板的本地库"
-                                   % s["name"])
+            res["warnings"].append(tr(
+                "%s 不符合 SURFACE-* 命名规则，系按兜底规则识别，请确认其确为白板的本地库"
+                % s["name"],
+                "%s does not follow the SURFACE-* naming rule and was recognized by the "
+                "fallback rule; confirm it really is a Whiteboard local store" % s["name"]))
         res["stores"].append(item)
     return res
 
@@ -1404,9 +1438,23 @@ VERDICT_TEXT = {
     "not-fluid": "不是 .whiteboard（可能是别的格式或已损坏）",
 }
 
+VERDICT_TEXT_EN = {
+    "native": "Native format (complete structure with kernel object fields)",
+    "synthetic": "Synthetic file (valid structure, but objects were not exported by the app)",
+    "container-only": "Container shell only (snapshot missing or undecodable)",
+    "corrupt": "Unparseable (not a Fluid container)",
+    "not-fluid": "Not a .whiteboard file (another format or damaged)",
+}
 
-def classify_board_file(path):
+
+def classify_board_file(path, lang="zh-CN"):
     """甄别一个 .whiteboard：返回结构证据 + 判定。"""
+    en = _is_en(lang)
+    vt = VERDICT_TEXT_EN if en else VERDICT_TEXT
+
+    def tr(zh, en_text):
+        return en_text if en else zh
+
     try:
         fsize = os.path.getsize(path)
     except OSError:
@@ -1438,32 +1486,35 @@ def classify_board_file(path):
             head = f.read(4)
     except OSError as e:
         res["verdict"] = "not-fluid"
-        ev.append("读不了文件：%s" % e)
-        res["verdict_text"] = VERDICT_TEXT["not-fluid"]
+        ev.append(tr("读不了文件：%s" % e, "Cannot read file: %s" % e))
+        res["verdict_text"] = vt["not-fluid"]
         return res
 
     if head[:2] == b"\xff\xd8" or head[:4] == b"\x89PNG":
         res["verdict"] = "not-fluid"
-        ev.append("开头是图片头（JPEG/PNG），不是 JSON 容器")
-        res["verdict_text"] = VERDICT_TEXT["not-fluid"]
+        ev.append(tr("开头是图片头（JPEG/PNG），不是 JSON 容器",
+                     "Starts with an image header (JPEG/PNG); not a JSON container"))
+        res["verdict_text"] = vt["not-fluid"]
         return res
     if head[:2] == b"II" or head[:4] == b"MM\x00*":
         res["verdict"] = "not-fluid"
-        ev.append("开头是 TIFF 头，属于另一款白板的存档")
-        res["verdict_text"] = VERDICT_TEXT["not-fluid"]
+        ev.append(tr("开头是 TIFF 头，属于另一款白板的存档",
+                     "Starts with a TIFF header; belongs to another whiteboard app"))
+        res["verdict_text"] = vt["not-fluid"]
         return res
     if head[:1] != b"{":
         res["verdict"] = "not-fluid"
-        ev.append("开头不是 '{'，不是 JSON/Fluid 容器")
-        res["verdict_text"] = VERDICT_TEXT["not-fluid"]
+        ev.append(tr("开头不是 '{'，不是 JSON/Fluid 容器",
+                     "Does not start with '{'; not a JSON/Fluid container"))
+        res["verdict_text"] = vt["not-fluid"]
         return res
 
     try:
         wb = Whiteboard(path)
     except Exception as e:
         res["verdict"] = "corrupt"
-        ev.append("JSON 解析失败：%s" % e)
-        res["verdict_text"] = VERDICT_TEXT["corrupt"]
+        ev.append(tr("JSON 解析失败：%s" % e, "JSON parse failed: %s" % e))
+        res["verdict_text"] = vt["corrupt"]
         return res
 
     d = wb.data
@@ -1472,9 +1523,11 @@ def classify_board_file(path):
     res["entries"] = len(ents)
     paths = [str(e.get("path") or "") for e in ents]
     res["paths"] = paths
-    ev.append("容器 id：%s" % (d.get("id") or "（缺）"))
+    ev.append(tr("容器 id：%s" % (d.get("id") or "（缺）"),
+                 "Container id: %s" % (d.get("id") or "(missing)")))
     _trees, _blobs, _ops = d.get("trees"), d.get("blobs"), d.get("ops")
-    ev.append("trees/entries/blobs/ops：%d / %d / %d / %d"
+    ev.append(tr("trees/entries/blobs/ops：%d / %d / %d / %d",
+                 "trees/entries/blobs/ops: %d / %d / %d / %d")
               % (len(_trees) if isinstance(_trees, list) else 0, len(ents),
                  len(_blobs) if isinstance(_blobs, list) else 0,
                  len(_ops) if isinstance(_ops, list) else 0))
@@ -1484,10 +1537,11 @@ def classify_board_file(path):
     hdr_paths = [p for p in paths if p.endswith("/header")]
     if hdr_paths:
         res["header_blob"] = hdr_paths[0]
-    ev.append("协议属性：%s；ds 组件：%s；header 通道：%s"
-              % ("有" if res["has_protocol"] else "无",
-                 "有" if res["has_component"] else "无",
-                 hdr_paths[0] if hdr_paths else "无"))
+    ev.append(tr("协议属性：%s；ds 组件：%s；header 通道：%s",
+                 "Protocol attributes: %s; ds component: %s; header channel: %s")
+              % (tr("有", "yes") if res["has_protocol"] else tr("无", "no"),
+                 tr("有", "yes") if res["has_component"] else tr("无", "no"),
+                 hdr_paths[0] if hdr_paths else tr("无", "none")))
 
     snap = wb.summary
     if isinstance(snap, dict):
@@ -1496,17 +1550,21 @@ def classify_board_file(path):
         ct = snap.get("currentTree")
         ct_def = ct.get("definition") if isinstance(ct, dict) else None
         edits = snap.get("edits")
-        ev.append("SharedTree 快照：version=%s，根 definition=%s，edits=%d"
+        ev.append(tr("SharedTree 快照：version=%s，根 definition=%s，edits=%d",
+                     "SharedTree snapshot: version=%s, root definition=%s, edits=%d")
                   % (snap.get("version"), str(ct_def)[:36],
                      len(edits) if isinstance(edits, list) else 0))
     else:
-        ev.append("没有可解出的 SharedTree 快照（header blob 不存在或不是快照 JSON）")
+        ev.append(tr("没有可解出的 SharedTree 快照（header blob 不存在或不是快照 JSON）",
+                     "No decodable SharedTree snapshot (header blob missing or not snapshot JSON)"))
 
     if res["snapshot"]:
         total, _types = wb.stats()
         res["nodes"] = total
         res["canvas_items"] = len(wb.canvas_items())
-        ev.append("树节点：%d；boardItems 一级对象：%d" % (total, res["canvas_items"]))
+        ev.append(tr("树节点：%d；boardItems 一级对象：%d",
+                     "Tree nodes: %d; top-level boardItems objects: %d")
+                  % (total, res["canvas_items"]))
         blob_text = b""
         for raw in wb.blobs.values():
             blob_text += raw[:2_000_000]
@@ -1514,20 +1572,29 @@ def classify_board_file(path):
         res["kernel_hits"] = [m for m in KERNEL_MARKERS if m in text]
         res["synthetic_hits"] = [m for m in SYNTH_MARKERS if m in text]
         if res["kernel_hits"]:
-            ev.append("快照里出现原生内核字段：%s" % "、".join(res["kernel_hits"][:6]))
+            ev.append(tr("快照里出现原生内核字段：%s",
+                         "Native kernel fields found in snapshot: %s")
+                      % (", " if en else "、").join(res["kernel_hits"][:6]))
         else:
-            ev.append("快照里没有任何原生内核字段（KernelMain/Sqink/ImgTraits…）")
+            ev.append(tr("快照里没有任何原生内核字段（KernelMain/Sqink/ImgTraits…）",
+                         "No native kernel fields in snapshot (KernelMain/Sqink/ImgTraits…)"))
         if res["synthetic_hits"]:
-            ev.append("发现合成工具指纹：payload.%s" % "、".join(res["synthetic_hits"]))
+            ev.append(tr("发现合成工具指纹：payload.%s" % "、".join(res["synthetic_hits"]),
+                         "Synthetic tool fingerprints found: payload.%s"
+                         % ", ".join(res["synthetic_hits"])))
         media = wb.media()
         res["media"] = len(media)
         if media:
-            ev.append("内嵌媒体：%s" % "、".join("%s(%s)" % (k, human_size(len(r))) for _i, k, r in media))
+            ev.append(tr("内嵌媒体：%s" % "、".join("%s(%s)" % (k, human_size(len(r)))
+                                                   for _i, k, r in media),
+                         "Embedded media: %s" % ", ".join("%s(%s)" % (k, human_size(len(r)))
+                                                          for _i, k, r in media)))
         try:
             texts = [t for t in wb.text_content() if len(t.strip()) >= 4][:8]
             res["texts"] = texts
             if texts:
-                ev.append("可读文本：%s" % " / ".join(t.strip()[:30] for t in texts[:4]))
+                ev.append(tr("可读文本：%s" % " / ".join(t.strip()[:30] for t in texts[:4]),
+                             "Readable text: %s" % " / ".join(t.strip()[:30] for t in texts[:4])))
         except Exception:
             pass
 
@@ -1542,7 +1609,7 @@ def classify_board_file(path):
         res["verdict"] = "container-only"
     else:
         res["verdict"] = "synthetic"
-    res["verdict_text"] = VERDICT_TEXT[res["verdict"]]
+    res["verdict_text"] = vt[res["verdict"]]
     return res
 
 
