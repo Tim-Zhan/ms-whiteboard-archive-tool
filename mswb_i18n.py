@@ -201,8 +201,8 @@ STRINGS = {
         "ov.b6.desc": "手动创建还原点，记录当前数据状态。\n可在 ⑤ 的列表中选择恢复。",
         "ov.note1": "说明：Microsoft Whiteboard 未提供文件级导入/导出功能。本工具以整库快照方式"
                     "完成备份与迁移；跨设备使用时，请先 ③ 导出迁移包，再于目标设备 ④ 导入。",
-        "ov.note2": "本工具不提供存档合并功能。白板列表不存在于本地数据目录中，合并后的对象"
-                    "无法被应用识别为独立白板；该功能已于 2.3.0 移除。",
+        "ov.note2": "自 2.6.0 起支持「融合存档」：在「融合存档」页把两份各自独立的白板库并成"
+                    "一份，融合后图库同时列出双方全部白板、各自内容逐张可打开（两份输入不会被改动）。",
         "ov.note3": "本工具为第三方软件，与 Microsoft Corporation 无关联。写入前自动备份，"
                     "但仍建议保留多份独立存档。详见「关于本工具」中的免责声明。",
 
@@ -551,6 +551,39 @@ STRINGS = {
         "verdict.container-only": "白板·空壳",
         "verdict.corrupt": "白板·损坏",
         "verdict.not-fluid": "白板·非容器",
+
+        # 融合存档
+        "tab.merge": "融合存档",
+        "merge.heading": "融合两份存档：把两份白板库并成一份",
+        "merge.hint": "把两份各自独立使用的存档（例如两台电脑上的白板库）并成一份：融合后的库在 Microsoft Whiteboard 图库里同时列出双方的全部白板，各自的内容（手写、文本等）原样保留、逐张可打开。两份输入存档都不会被改动。",
+        "merge.box": "选择两份存档和输出位置",
+        "merge.label.a": "存档 A（底库）：",
+        "merge.label.b": "存档 B（并进来）：",
+        "merge.label.out": "输出到：",
+        "merge.btn.dir": "文件夹…",
+        "merge.btn.zip": "压缩包…",
+        "merge.btn.run": "开始融合",
+        "merge.btn.apply": "写入本机白板…",
+        "merge.btn.open": "打开输出目录",
+        "merge.dlg.dir": "选择存档文件夹（备份存档目录，或 SURFACE-159.50 本地库目录）",
+        "merge.dlg.zip": "选择存档压缩包（.zip / .mswbpack），或存档里的 manifest.json",
+        "merge.dlg.out": "选择输出位置（融合结果会放在这里）",
+        "merge.ft.zip": "存档压缩包 / 迁移包",
+        "merge.ft.man": "manifest.json（存档清单）",
+        "merge.tip.empty": "请先选择存档 A 和存档 B（各自的文件夹或压缩包）。",
+        "merge.tip.same": "存档 A 和存档 B 是同一个位置，无需融合。",
+        "merge.tip.need_out": "请先完成一次融合（输出位置里要有融合好的库）。",
+        "merge.run": "正在融合存档",
+        "merge.done.title": "融合完成",
+        "merge.done.msg": "融合后的库已生成：\n{path}\n\n图库卡片：{cards} 张\n改号对象：{remapped} 个\n\n两份输入存档都没有被改动。确认白板应用已退出后，可点「写入本机白板…」让它生效。",
+        "merge.done.log": "✓ 融合完成：{path}（图库卡片 {cards} 张，改号对象 {remapped} 个）",
+        "merge.res": "融合结果：{path}（图库卡片 {cards} 张，改号对象 {remapped} 个，新写入 {puts} 个键）",
+        "merge.note": "说明：\n· 存档可以是：本工具做的备份存档（文件夹或 zip）、迁移包（.mswbpack），或直接是 LocalState 下的 SURFACE-159.50 本地库目录。\n· 两份存档应来自同一个白板版本（20.11214.x）；如果其中一份是旧格式，融合会报错中止，不会损坏任何数据。\n· 融合只生成新库、不改两份输入；「写入本机白板」会先自动备份当前库（.pre-restore-时间戳），可随时回退。\n· 写入后请完全退出并重新打开 Microsoft Whiteboard 查看。",
+        "merge.apply.title": "写入本机白板",
+        "merge.apply.msg": "将用融合好的库替换本机白板当前本地库：\n{path}\n\n写入前会自动另存当前库（可回退）。继续吗？",
+        "merge.apply.run": "正在写入本机白板",
+        "merge.apply.ok_title": "已写入",
+        "merge.apply.ok_msg": "融合库已写入：\n{dest}\n（{files} 个文件）\n\n请完全退出并重新打开 Microsoft Whiteboard，图库应同时列出双方的全部白板。",
     },
 
     # ------------------------------------------------------------------- en
@@ -574,10 +607,10 @@ STRINGS = {
         # Tabs
         "tab.overview": "Overview",
         "tab.guide": "Guide",
-        "tab.backup": "Advanced · Backup & Restore",
-        "tab.store": "Advanced · Local Store",
-        "tab.file": "Advanced · Whiteboard Files",
-        "tab.conv": "Advanced · Migration Pack",
+        "tab.backup": "Advanced · Backup",
+        "tab.store": "Advanced · Store",
+        "tab.file": "Advanced · Files",
+        "tab.conv": "Advanced · Pack",
 
         # Actions
         "action.backup": "① Save Archive",
@@ -638,9 +671,9 @@ STRINGS = {
         "ov.note1": "Note: Microsoft Whiteboard has no file-level import/export. This tool backs up "
                     "and migrates complete local stores. To move to another PC, use ③ Export Migration "
                     "Pack here and ④ Import Migration Pack on the target PC.",
-        "ov.note2": "This tool does not merge archives. The app does not store a whiteboard list "
-                    "locally, so merged objects would not be recognized as separate whiteboards; "
-                    "the feature was removed in 2.3.0.",
+        "ov.note2": "Since 2.6.0, archives can be merged: use the \"Merge Archives\" tab to combine "
+                    "two independent Whiteboard libraries into one; the gallery then lists every "
+                    "whiteboard from both sides and each opens with its own content (inputs untouched).",
         "ov.note3": "This is third-party software, not affiliated with Microsoft Corporation. "
                     "A backup is created before each write, but keep multiple independent archives. "
                     "See the disclaimer in About.",
@@ -1019,6 +1052,39 @@ STRINGS = {
         "verdict.container-only": "Whiteboard · shell",
         "verdict.corrupt": "Whiteboard · corrupt",
         "verdict.not-fluid": "Whiteboard · not container",
+
+        # Merge archives
+        "tab.merge": "Merge Archives",
+        "merge.heading": "Merge two archives into one library",
+        "merge.hint": "Combine two independently used archives (for example the Whiteboard library from two PCs) into one: the merged library lists all whiteboards from both sides in the Microsoft Whiteboard gallery, each keeping its own content (ink, text, ...) and opening normally. Neither input archive is modified.",
+        "merge.box": "Choose the two archives and an output location",
+        "merge.label.a": "Archive A (base):",
+        "merge.label.b": "Archive B (to merge in):",
+        "merge.label.out": "Output to:",
+        "merge.btn.dir": "Folder…",
+        "merge.btn.zip": "Zip/Pack…",
+        "merge.btn.run": "Start Merge",
+        "merge.btn.apply": "Write to Whiteboard…",
+        "merge.btn.open": "Open Output Folder",
+        "merge.dlg.dir": "Choose an archive folder (a backup archive folder, or the SURFACE-159.50 store folder)",
+        "merge.dlg.zip": "Choose an archive zip (.zip / .mswbpack) or the archive's manifest.json",
+        "merge.dlg.out": "Choose an output location (the merged library is written here)",
+        "merge.ft.zip": "Archive zip / migration pack",
+        "merge.ft.man": "manifest.json (archive manifest)",
+        "merge.tip.empty": "Choose Archive A and Archive B first (a folder or a zip for each).",
+        "merge.tip.same": "Archive A and Archive B point to the same location; nothing to merge.",
+        "merge.tip.need_out": "Run a merge first (the output location must contain a merged library).",
+        "merge.run": "Merging archives",
+        "merge.done.title": "Merge complete",
+        "merge.done.msg": "The merged library has been created:\n{path}\n\nGallery cards: {cards}\nRemapped objects: {remapped}\n\nNeither input archive was modified. Once Whiteboard is closed, click \"Write to Whiteboard…\" to apply it.",
+        "merge.done.log": "✓ Merge complete: {path} (gallery cards {cards}, remapped objects {remapped})",
+        "merge.res": "Merged library: {path} (gallery cards {cards}, remapped objects {remapped}, {puts} keys written)",
+        "merge.note": "Notes:\n· An archive can be a backup archive folder/zip created by this tool, a migration pack (.mswbpack), or a SURFACE-159.50 store folder directly.\n· Both archives should come from the same Whiteboard version (20.11214.x); if one is an older format the merge stops with an error and nothing is damaged.\n· Merging only creates a new library and never touches the inputs; \"Write to Whiteboard\" backs up the current library first (.pre-restore-<timestamp>), so you can always roll back.\n· After writing, quit and reopen Microsoft Whiteboard to see the result.",
+        "merge.apply.title": "Write to Whiteboard",
+        "merge.apply.msg": "This will replace the local Whiteboard library with the merged one:\n{path}\n\nThe current library is saved as a backup first (rollback possible). Continue?",
+        "merge.apply.run": "Writing to Whiteboard",
+        "merge.apply.ok_title": "Written",
+        "merge.apply.ok_msg": "The merged library has been written:\n{dest}\n({files} files)\n\nQuit and reopen Microsoft Whiteboard; the gallery should list all whiteboards from both sides.",
     },
 }
 
@@ -1238,8 +1304,8 @@ Microsoft Whiteboard 本地数据备份与迁移工具
 
 三、功能范围与限制
    1. 不支持单块白板的导出或导入。应用未开放该接口，数据以整库为单位。
-   2. 不支持多份存档合并。白板列表不存储于本地数据目录，合并后的对象不会被应用
-      识别为独立白板；该功能已于 2.3.0 移除。
+   2. 融合两份存档（2.6.0 起）要求两份存档来自同一白板版本（20.11214.x）；两边都对
+      同一块底板做过不同修改时，以底库存档（A）为准，不逐对象合并同一块板的编辑。
    3. .whiteboard 文件仅用于结构分析与格式甄别，不导入应用。该格式由网页版白板使用，
       桌面版不读取。
    4. 不将 SVG 转换为可编辑墨迹。可通过 svg 命令导出为高分辨率 PNG，
@@ -1298,8 +1364,9 @@ Local data backup and migration tool for Microsoft Whiteboard
 3. Scope and limits
    1. Single-whiteboard export/import is not supported. The app exposes no such interface;
       data is handled as a complete store.
-   2. Merging archives is not supported. The whiteboard list is not stored locally, so merged
-      objects would not be recognized as separate whiteboards. This feature was removed in 2.3.0.
+   2. Merging two archives (since 2.6.0) requires both to come from the same Whiteboard version
+      (20.11214.x). If both sides edited the same base whiteboard differently, Archive A (base)
+      wins; per-object merging of edits to one whiteboard is not attempted.
    3. .whiteboard files are only analyzed and identified; they are never imported into the app.
       That format belongs to the web version of Whiteboard, which the desktop app does not read.
    4. SVG is not converted into editable ink. Use the svg command to render a high-resolution
@@ -1360,6 +1427,7 @@ GUIDE_ORDER = [
     ("auto", "auto"),
     ("pack", "pack"),
     ("import", "import"),
+    ("merge", None),
     ("reinstall", None),
     ("upgrade", "doctor"),
     ("states", None),
@@ -1372,7 +1440,7 @@ GUIDE = {
         "start": {
             "title": "快速上手",
             "body": r"""## 一分钟了解
-· 本工具做四件事：保存存档（备份）、还原存档、导出 / 导入迁移包、恢复历史版本。
+· 本工具主要做五件事：保存存档（备份）、还原存档、融合两份存档、导出 / 导入迁移包、恢复历史版本。
 · 每次写入都会先自动备份当前数据，并逐个文件核对 SHA-256 校验值。
 · 工具只操作本机 Microsoft Whiteboard 的本地数据，不改动云端内容，也不联网。
 
@@ -1390,7 +1458,7 @@ GUIDE = {
 
 ## 每个场景
 在左侧「场景指引」中选择：日常备份、还原、恢复历史版本、创建还原点、导出迁移包、
-导入迁移包（换电脑）、重装/换机、升级/降级、状态排错、常见问题、功能边界。""",
+导入迁移包（换电脑）、融合两份存档、重装/换机、升级/降级、状态排错、常见问题、功能边界。""",
         },
         "backup": {
             "title": "保存存档（日常备份）",
@@ -1552,6 +1620,29 @@ GUIDE = {
 · 迁移的只是本地缓存数据，不涉及云端内容；如果两份数据使用同一个微软账号，首次联网后应用可能与云端同步，请以应用内实际显示为准。
 · 跨版本迁移已对 20.11214.5532.0 与 52.10201.5809.0 实测通过。""",
         },
+        "merge": {
+            "title": "融合两份存档",
+            "body": r"""## 什么时候用
+· 两台电脑各自用 Microsoft Whiteboard 记过白板，想把两边的白板放到同一台电脑上（不是整库替换）。
+· 或者有一份旧存档，想把里面的白板并进当前的白板库，同时保留现有白板。
+
+## 前提
+· 两份存档须来自同一个白板版本（20.11214.x）；遇到旧格式的库会直接报错中止，不会损坏任何数据。
+· 若两边都对同一块底板做过不同修改，以「存档 A（底库）」为准。
+
+## 操作步骤
+1. 打开「融合存档」页签。
+2. 「存档 A（底库）」与「存档 B（并进来）」：各自可以是本工具做的备份存档文件夹 / zip、迁移包（.mswbpack），或 LocalState 下的 SURFACE-159.50 本地库目录，用「文件夹…」或「压缩包…」选择。
+3. 「输出到」可留空（默认 文档\MSWB-存档\MSWB-Merged-<时间>），也可自选文件夹。
+4. 点击「开始融合」并等待结束。日志会显示融合后的图库行链、改号对象数量与回读复核结果。
+5. 确认白板应用已退出后，点「写入本机白板…」并确认：工具会先把当前库另存为 .pre-restore-<时间戳>，再写入融合库。
+6. 打开 Microsoft Whiteboard：图库同时列出双方的全部白板，逐张打开内容都在。
+
+## 提示
+· 融合只生成新库，不改两份输入；「改号对象」是两份存档里同号不同值的对象被搬到新号段的数量。
+· 命令行等价操作：py mswb.py merge A B -o 输出目录 [--apply --yes]。
+· 结果不符预期：用「⑤ 恢复历史版本」回到写入前。""",
+        },
         "reinstall": {
             "title": "重装、卸载、换机前后",
             "body": r"""## 卸载或重装 Microsoft Whiteboard 之前
@@ -1620,10 +1711,10 @@ GUIDE = {
         "faq": {
             "title": "常见问题",
             "body": r"""## 为什么不能只导出其中一块白板？
-Microsoft Whiteboard 的本地数据是通用对象库，不保存"白板列表"，本地找不到"一块白板对应哪些对象"的信息。因此本工具只能以整库为单位备份和迁移。详见「关于本工具」。
+Microsoft Whiteboard 的本地数据是一个整体 LevelDB 对象库：每块白板的对象都与库级结构、索引相互引用，应用也没有提供单块白板的导出/导入接口。因此本工具以整库为单位备份、迁移；想把两份存档里的白板合到一起，请用「融合存档」（2.6.0 起）。详见「关于本工具」。
 
 ## 能把两份存档合并成更多白板吗？
-不能。合并后的对象不会被应用识别为独立白板，该功能已在 2.3.0 移除。
+能（v2.6.0 起）。在「融合存档」页选择两份存档（文件夹、zip、迁移包或本地库目录均可），点「开始融合」即可：融合后的图库同时列出双方的全部白板，逐张打开后各自的内容都在。两份存档须来自同一白板版本（20.11214.x）；若两边对同一块底板都做过不同修改，以存档 A（底库）为准。融合只生成新库，不改动两份输入。
 
 ## 还原会覆盖掉我现在的数据吗？
 会整库替换，但替换前会自动把当前数据备份为 <库名>.pre-restore-<时间戳>，可在「⑤ 恢复历史版本」中找回。
@@ -1657,12 +1748,13 @@ $ py mswb.py pack "D:\存档目录" -o D:\wb.mswbpack
             "title": "功能边界与安全说明",
             "body": r"""## 工具做什么
 · 整库备份（①）、整库还原（②）、迁移包导出 / 导入（③④）、写入前自动备份与历史版本恢复（⑤）、手动还原点（⑥）。
+· 融合两份存档（「融合存档」页 / 命令行 merge）：图库同时列出双方全部白板，各自内容逐张可打开。
 · 写入前自动备份并核对文件数；还原前按清单逐文件校验；写入后逐文件复核。
 · 所有操作只针对本机 Microsoft Whiteboard 的本地数据目录，不修改云端内容。
 
 ## 工具不做什么
-· 不导出 / 导入单块白板（应用没有该接口，本地也没有白板列表）。
-· 不合并多份存档。
+· 不导出 / 导入单块白板（应用没有该接口）。
+· 不逐对象合并同一块底板在两份存档里的不同修改（以底库 A 为准）。
 · 不把 .whiteboard 文件写入应用；不把 SVG 转成可编辑墨迹。
 · 不读取、不备份、不转换 .zclboard 文件。
 · 不联网、不上传、不收集数据。
@@ -1685,7 +1777,7 @@ $ py mswb.py pack "D:\存档目录" -o D:\wb.mswbpack
         "start": {
             "title": "Quick Start",
             "body": r"""## In one minute
-· The tool does four things: save an archive (backup), restore an archive, export/import a migration pack, and restore a previous version.
+· The tool does five things: save an archive (backup), restore an archive, merge two archives, export/import a migration pack, and restore a previous version.
 · Every write operation first backs up the current data automatically and verifies each file with SHA-256.
 · It only works on Microsoft Whiteboard's local data on this PC. Cloud content is never touched and the tool never goes online.
 
@@ -1702,7 +1794,7 @@ $ py mswb.py pack "D:\存档目录" -o D:\wb.mswbpack
 · Each automatic pre-write backup uses disk space comparable to your data. Delete old backups yourself once you have confirmed the result.
 
 ## Every scenario
-Pick one in "Scenario Guides" on the left: routine backup, restore, restore history, create restore point, export migration pack, import migration pack (new PC), reinstall/new PC, upgrade/downgrade, troubleshooting, FAQ, scope and limits.""",
+Pick one in "Scenario Guides" on the left: routine backup, restore, restore history, create restore point, export migration pack, import migration pack (new PC), merge two archives, reinstall/new PC, upgrade/downgrade, troubleshooting, FAQ, scope and limits.""",
         },
         "backup": {
             "title": "Save Archive (Routine Backup)",
@@ -1864,6 +1956,29 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 · Only local cache data is migrated; cloud content is not involved. If both installs use the same Microsoft account, the app may sync with the cloud after going online — trust what the app actually shows.
 · Cross-version migration has been tested with 20.11214.5532.0 and 52.10201.5809.0.""",
         },
+        "merge": {
+            "title": "Merge Two Archives",
+            "body": r"""## When to use
+· You used Microsoft Whiteboard on two PCs and want the whiteboards of both on one PC (not a whole-store replace).
+· Or you have an older archive whose whiteboards you want to add to the current library while keeping the whiteboards already there.
+
+## Requirements
+· Both archives must come from the same Whiteboard version (20.11214.x). An older-format store is rejected with an error and nothing is damaged.
+· If both sides edited the same base whiteboard differently, Archive A (base) wins.
+
+## Steps
+1. Open the "Merge Archives" tab.
+2. "Archive A (base)" and "Archive B (to merge in)": each can be a backup archive folder / zip created by this tool, a migration pack (.mswbpack), or a SURFACE-159.50 store folder under LocalState — pick with "Folder…" or "Zip/Pack…".
+3. "Output to" can stay empty (default Documents\MSWB-存档\MSWB-Merged-<time>) or point to a folder you choose.
+4. Click "Start Merge" and wait. The log shows the merged gallery row chain, how many objects were remapped and the read-back verification.
+5. Once Whiteboard is closed, click "Write to Whiteboard…" and confirm: the current library is first saved as .pre-restore-<timestamp>, then the merged library is written.
+6. Open Microsoft Whiteboard: the gallery lists all whiteboards from both sides, and each opens with its own content.
+
+## Notes
+· Merging only creates a new library and never modifies the two inputs; "remapped objects" are objects that shared an ID but differed in content and were moved to a fresh ID range.
+· Command-line equivalent: py mswb.py merge A B -o OUTDIR [--apply --yes].
+· Not what you expected? Use "⑤ Restore History" to go back to before the write.""",
+        },
         "reinstall": {
             "title": "Reinstall / Uninstall / New PC",
             "body": r"""## Before uninstalling or reinstalling Microsoft Whiteboard
@@ -1932,10 +2047,10 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
         "faq": {
             "title": "FAQ",
             "body": r"""## Why can't I export just one whiteboard?
-Microsoft Whiteboard's local data is a generic object store; it does not keep a "whiteboard list", so locally there is no record of which objects belong to which whiteboard. This tool therefore backs up and migrates complete stores only. See "About".
+Microsoft Whiteboard keeps everything in one LevelDB store: each whiteboard's objects cross-reference library-level structures and indices, and the app offers no single-whiteboard export/import. This tool therefore backs up and migrates complete stores. To combine the whiteboards of two archives into one, use "Merge Archives" (since v2.6.0). See "About".
 
 ## Can two archives be merged into more whiteboards?
-No. Merged objects would not be recognized as separate whiteboards; the feature was removed in 2.3.0.
+Yes (since v2.6.0). Open the "Merge Archives" tab, pick the two archives (folder, zip, migration pack or store folder) and click "Start Merge": the merged gallery lists all whiteboards from both sides, and each opens with its own content. Both archives must come from the same Whiteboard version (20.11214.x); if both sides edited the same base whiteboard differently, Archive A (base) wins. Merging only creates a new library; both inputs stay untouched.
 
 ## Will restoring overwrite my current data?
 It replaces the whole store, but first saves the current data as <store>.pre-restore-<timestamp>, which you can recover in "⑤ Restore History".
@@ -1969,12 +2084,13 @@ See the "Command-line reference" in the README, or run py mswb.py --help.""",
             "title": "Scope, Limits & Safety",
             "body": r"""## What the tool does
 · Full-store backup (①), full-store restore (②), migration pack export/import (③④), automatic pre-write backups with history restore (⑤), manual restore points (⑥).
+· Merge two archives ("Merge Archives" tab / CLI merge): the gallery lists every whiteboard from both sides, each opening with its own content.
 · Backs up automatically before every write and checks file counts; verifies every file against the manifest before restoring; verifies every file again after writing.
 · Works only on Microsoft Whiteboard's local data folders on this PC; cloud content is never modified.
 
 ## What the tool does not do
-· Export/import a single whiteboard (the app has no such interface, and there is no whiteboard list locally).
-· Merge archives.
+· Export/import a single whiteboard (the app has no such interface).
+· Merge per-object edits made to the same base whiteboard in both archives (Archive A wins).
 · Write .whiteboard files into the app, or turn SVG into editable ink.
 · Read, back up or convert .zclboard files.
 · Go online, upload or collect data.
