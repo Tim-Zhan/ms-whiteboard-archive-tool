@@ -2,9 +2,9 @@
 
 Step-by-step guide for backing up, restoring and migrating Microsoft Whiteboard (Windows desktop) local data.
 
-Applies to: v2.4.0 | [简体中文](USAGE.md) | [Back to README](../README.en.md) | Downloads: [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
+Applies to: v2.5.0 | [简体中文](USAGE.md) | [Back to README](../README.en.md) | Downloads: [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
 
-> This guide mirrors the in-app "User Guide" tab. Switch 简体中文 / English at the top right of the app window.
+> This guide mirrors the in-app "Guide" tab. Switch 简体中文 / English at the top right of the app window.
 
 ---
 
@@ -15,13 +15,14 @@ Applies to: v2.4.0 | [简体中文](USAGE.md) | [Back to README](../README.en.md
 3. [Restore an Archive](#3-restore-an-archive)
 4. [Restore History (Roll Back)](#4-restore-history-roll-back)
 5. [Create a Restore Point](#5-create-a-restore-point)
-6. [Export Migration Pack (Source PC)](#6-export-migration-pack-source-pc)
-7. [Import Migration Pack (Target PC)](#7-import-migration-pack-target-pc)
-8. [Reinstall / Uninstall / New PC](#8-reinstall--uninstall--new-pc)
-9. [App Upgrade & Downgrade](#9-app-upgrade--downgrade)
-10. [Status & Troubleshooting](#10-status--troubleshooting)
-11. [FAQ](#11-faq)
-12. [Scope, Limits & Safety](#12-scope-limits--safety)
+6. [Auto Backup & Retention](#6-auto-backup--retention)
+7. [Export Migration Pack (Source PC)](#7-export-migration-pack-source-pc)
+8. [Import Migration Pack (Target PC)](#8-import-migration-pack-target-pc)
+9. [Reinstall / Uninstall / New PC](#9-reinstall--uninstall--new-pc)
+10. [App Upgrade & Downgrade](#10-app-upgrade--downgrade)
+11. [Status & Troubleshooting](#11-status--troubleshooting)
+12. [FAQ](#12-faq)
+13. [Scope, Limits & Safety](#13-scope-limits--safety)
 
 ---
 
@@ -143,7 +144,37 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 
 ---
 
-## 6. Export Migration Pack (Source PC)
+## 6. Auto Backup & Retention
+
+### When to use
+· You want Whiteboard data archived automatically on a schedule without clicking "① Save Archive" each time.
+· The archive folder has accumulated too many old archives and you only want to keep the latest few.
+
+### Enable and configure
+1. On the Overview tab click "Auto Backup Settings…" (or pick this scenario in the Guide tab and click the button at the bottom).
+2. Tick "Enable scheduled auto backup (Windows Task Scheduler)".
+3. Choose the frequency:
+   · Daily: a fixed time (HH:MM, 24-hour clock), e.g. 12:00;
+   · Every N hours: N from 1 to 23.
+4. Set "Max archives to keep": default 10; 0 means unlimited.
+5. Click "Save & Apply". The tool registers a Windows scheduled task named MSWB-ArchiveTool-AutoBackup; the status shows "Registered" once active.
+
+### How it runs and what is kept
+· On schedule, Windows Task Scheduler invokes this program in the background to run a full backup (same content as "① Save Archive": complete stores + manifest + zip).
+· Scheduled backups run even when this window is closed; nothing is shown on screen when running in the background.
+· Retention applies to every backup (manual and scheduled): after a successful backup only the latest N archives are kept; older archive folders and matching zips are deleted together.
+· The archive just created is never removed; setting 0 deletes nothing.
+· Auto backups still live in "Documents\MSWB-存档", on the same drive as your data — copy important archives to a USB drive or cloud storage as well.
+
+### Notes
+· Turning off "Enable scheduled auto backup" and saving removes the scheduled task but keeps existing archives.
+· Manual "① Save Archive" is also subject to the retention limit; set it to 0 or a larger number if you want to keep older archives.
+· If you move the program (exe or source folder), open the settings and click "Save & Apply" again so the scheduled task points to the new path.
+· Command-line equivalents: py mswb.py autobackup (uses the settings to back up once and prune), or py mswb.py backup --keep 5.
+
+---
+
+## 7. Export Migration Pack (Source PC)
 
 ### When to use
 · You are about to move Whiteboard data to another PC.
@@ -160,7 +191,7 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 
 ---
 
-## 7. Import Migration Pack (Target PC)
+## 8. Import Migration Pack (Target PC)
 
 ### When to use
 · You bought a new PC and want to bring the old whiteboard data over.
@@ -192,7 +223,7 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 
 ---
 
-## 8. Reinstall / Uninstall / New PC
+## 9. Reinstall / Uninstall / New PC
 
 ### Before uninstalling or reinstalling Microsoft Whiteboard
 1. Exit the app completely.
@@ -215,7 +246,7 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 
 ---
 
-## 9. App Upgrade & Downgrade
+## 10. App Upgrade & Downgrade
 
 ### Before upgrading Microsoft Whiteboard
 1. Exit the app and run "① Save Archive".
@@ -237,7 +268,7 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 
 ---
 
-## 10. Status & Troubleshooting
+## 11. Status & Troubleshooting
 
 ### 1. Reading the status area
 · Local data: number and total size of local stores found. If it says "No local Whiteboard data found", start the app once and click Refresh.
@@ -263,7 +294,7 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 
 ---
 
-## 11. FAQ
+## 12. FAQ
 
 ### Why can't I export just one whiteboard?
 Microsoft Whiteboard's local data is a generic object store; it does not keep a "whiteboard list", so locally there is no record of which objects belong to which whiteboard. This tool therefore backs up and migrates complete stores only. See "About".
@@ -301,7 +332,7 @@ See the "Command-line reference" in the README, or run py mswb.py --help.
 
 ---
 
-## 12. Scope, Limits & Safety
+## 13. Scope, Limits & Safety
 
 ### What the tool does
 · Full-store backup (①), full-store restore (②), migration pack export/import (③④), automatic pre-write backups with history restore (⑤), manual restore points (⑥).
