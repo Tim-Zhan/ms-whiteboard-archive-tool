@@ -61,7 +61,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.6.1"
+VERSION = "2.6.2"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -1277,20 +1277,29 @@ def _asset_files(dbdir):
 # 所以融合按三步做：
 #   1) 对象并集 + 撞号重映射：B（extra）里与 A（base）同号但内容不同的对象整棵搬到
 #      新号段（不动点迭代，指针同步改写）。两页的骨架对象（_MRG_CORE）与底库对象
-#      （ID<0x1e6210）不搬；底库对象若也大面积同号不同值，说明两份存档不是同一来源，
-#      会直接报错中止（见 _merge_kv 末尾的保护冲突检查）。
-#   2) 行链拼接：A 的行全部保留；B 的链首行是 B 迁移底库时自己复制的“底板副本”
-#      （在 A 里没有对应行），不接进图库，否则会多出一张重复的底板卡片；B 其余行
-#      接在 A 的链首行之后。原生布局：链首行之后第一个节点是唯一的 73 字节/0x61
-#      短节点（没有 prev 槽，[8]=记录），其余节点是 81 字节/0xE1（[7]=next、[8]=prev、
-#      [9]=记录），prev 反向成环，尾节点的 next 指回链首行。
+#      （ID<0x1e6210）不搬；但 B 卡片依赖图闭包里与 A「同号不同值」的少量低号对象
+#      （如 B 那张 23:23 白板的行节点恰好和 A 的记录页节点撞号）必须强制改号隔离，
+#      否则 B 的卡片会指到 A 的对象上（v2.6.2 起；依赖图从 B 的两条链 DFS 得出，
+#      与 A 完全相同的共享对象和 core 不展开）。
+#   2) 行链拼接：A 的行全部保留；B 的行按 next 顺序接在 A 的链首行之后。B 的链首行
+#      只有在其对象 ID 本身就是 A 行链上的某个行节点（同一张卡在两边先后保存过、
+#      只是时间戳不同）时才视为重复卡、保留 A 的版本；否则它就是一张真实的新卡
+#      （例如底库删掉重建后，B 的链首行正是 B 里最新的一张白板），必须接进图库。
+#      原生布局：链首行之后第一个节点是唯一的 73 字节/0x61 短节点（没有 prev 槽，
+#      [8]=记录），其余节点是 81 字节/0xE1（[7]=next、[8]=prev、[9]=记录），prev
+#      反向成环，尾节点的 next 指回链首行。
 #   3) 记录链重排（头节点后第一个是 73 字节/0x65，其余 81 字节/0xE5）、表头持有者
 #      计数（0x1c63a3 末尾 u32）与 key0 水位（b"\0"*8）同步刷新，写进新 .log 并更新 MANIFEST。
+#   4) 26 字节边（<parent><child><tag><payload>→节点）不再从 B 并入（_MRG_MERGE_EDGES=False）：
+#      v2.6.1 把 B 新增的 633 条边也写进融合库，其中如 1c10f4→1e52d2 这类边与 A 的图结构
+#      冲突，官方白板启动即闪退；实测只并入 B 的对象 + 24 字节索引（不并入 B 的边）时
+#      启动正常、图库齐全、逐张可开可编辑（v2.6.2 修复）。
 # 实测（官方 20.11214.5532）：融合后的库在图库里同时列出双方全部白板，
 # 逐张打开后各自的手写内容都在。
 _MRG_CORE = frozenset((0x1c63a3, 0x1c63b4, 0x1c6404, 0x1c63c7, 0x1c63d7, 0x1c6415,
                        0x1c6905, 0x1e4fd5))
 _MRG_BASE_WM = 0x1e6210
+_MRG_MERGE_EDGES = False   # v2.6.2：不并入待并入库的 26 字节边（白板启动闪退的根因）
 _MRG_KEY0 = b"\x00" * 8
 _MRG_ROW_ANCHOR = 0x1c63d7
 _MRG_REC_HEAD = 0x1c6905
@@ -1394,6 +1403,78 @@ def _merge_kv(A, B, log=None):
     maxA = max(objsA)
     maxB = max(objsB)
     cur = (max(wmA, wmB, maxA + 0x10, maxB + 0x10) + 0xF) & ~0xF
+    def _raw_rows(objs):
+        av = objs.get(_MRG_ROW_ANCHOR)
+        out = []
+        if av is None or (av[0] & 0xFF) == 0x45:
+            return out
+        h = _mrg_q(av, 7) >> 8
+        while h and (h & 0xF) == 7 and h not in out and len(out) < 4096:
+            out.append(h)
+            v = objs.get(h)
+            if v is None:
+                break
+            nx = _mrg_q(v, 7) >> 8
+            if (nx & 0xF) != 7:
+                break
+            h = nx
+        return out
+    def _raw_recs(objs):
+        out = []
+        v = objs.get(_MRG_REC_HEAD)
+        if v is None:
+            return out
+        h = _mrg_q(v, 8) >> 8
+        while h and h != _MRG_REC_HEAD and h not in out and len(out) < 65536:
+            out.append(h)
+            v = objs.get(h)
+            if v is None:
+                break
+            h = _mrg_q(v, 8) >> 8
+        return out
+    def _obj_refs(i, v):
+        out = set()
+        if (i & 0xF) == 2 and len(v) >= 18:
+            n = len(v)
+            if n >= 22 and v[16:20] == b"\xff\xff\xff\xff":
+                start, cnt = 22, v[21]
+            else:
+                start, cnt = 18, v[17]
+            offs = range(start, start + 8 * cnt, 8) if start + 8 * cnt == n else range(0, n - 7, 8)
+        else:
+            offs = range(0, len(v) - 7, 8)
+        for o in offs:
+            w = struct.unpack_from("<Q", v, o)[0]
+            if not w:
+                continue
+            if w in idsB:
+                out.add(w)
+            elif (w & 0xFF) == 0 and (w >> 8) in idsB:
+                out.add(w >> 8)
+        return out
+    _seeds = set(_raw_rows(objsB)) | set(_raw_recs(objsB))
+    _force_ids = set()
+    _vis = set()
+    _front = set(_seeds)
+    while _front:
+        i = _front.pop()
+        if i in _vis:
+            continue
+        _vis.add(i)
+        if i in _MRG_CORE:
+            continue
+        v = objsB.get(i)
+        if v is None:
+            continue
+        if i < _MRG_BASE_WM and i in objsA and objsA[i] != v:
+            _force_ids.add(i)
+        if i in objsA and objsA[i] == v:
+            continue
+        for t in _obj_refs(i, v):
+            if t not in _vis:
+                _front.add(t)
+    log("图库卡片依赖图 %d 个非共享对象，其中低号冲突需隔离 %d 个：%s"
+        % (len(_vis), len(_force_ids), " ".join("%x" % x for x in sorted(_force_ids))))
     mp = {i: i for i in idsB}
     fresh = {}
     passes = 0
@@ -1402,7 +1483,7 @@ def _merge_kv(A, B, log=None):
         changed = False
         passes += 1
         for i in sorted(idsB):
-            if i in fresh or i in _MRG_CORE or i < _MRG_BASE_WM:
+            if i in fresh or i in _MRG_CORE or (i < _MRG_BASE_WM and i not in _force_ids):
                 continue
             av = objsA.get(i)
             if av is None:
@@ -1421,7 +1502,7 @@ def _merge_kv(A, B, log=None):
         nv = _mrg_rw(v, mp, idsB, i & 0xF)
         if ni == i:
             if i in objsA:
-                if objsA[i] == nv or i in _MRG_CORE or i < _MRG_BASE_WM:
+                if objsA[i] == nv or i in _MRG_CORE or (i < _MRG_BASE_WM and i not in _force_ids):
                     continue
                 raise RuntimeError("内部错误：对象 %x 的撞号未解决" % i)
             puts[i.to_bytes(8, "big")] = nv
@@ -1429,6 +1510,7 @@ def _merge_kv(A, B, log=None):
         puts[ni.to_bytes(8, "big")] = nv
     # 26 字节边：<parent 8B><child 8B><tag 2B><payload 8B>，值=8B LE 节点 ID
     edge_conf = 0
+    edges_skipped = 0
     for k, v in edgesB.items():
         p = int.from_bytes(k[:8], "big")
         c = int.from_bytes(k[8:16], "big")
@@ -1442,7 +1524,9 @@ def _merge_kv(A, B, log=None):
             if edgesA[nk] != nv:
                 edge_conf += 1
             continue
-        puts[nk] = nv
+        edges_skipped += 1
+        if _MRG_MERGE_EDGES:
+            puts[nk] = nv
     # 24 字节三元组索引
     for k, v in idxB.items():
         parts = [int.from_bytes(k[o:o + 8], "big") for o in (0, 8, 16)]
@@ -1518,13 +1602,20 @@ def _merge_kv(A, B, log=None):
 
     # ---------- 行链拼接 ----------
     setA7 = set(listA7)
-    newB7 = [x for x in listB7m if x not in setA7]
     skipped_base_row = None
-    if listA7 and newB7 and listB7m and newB7[0] == listB7m[0]:
-        # B 的链首行 = B 迁移底库时自己复制的“底板副本”，在 A 里不存在，不接入图库
-        skipped_base_row = newB7[0]
-        newB7 = newB7[1:]
-        log("待并入库的链首行 %x 是它复制的底板副本，不接入图库（避免重复卡片）" % skipped_base_row)
+    # v2.6.2：待并入库的链首行不再无条件丢弃。只有当它和底库行链里的某个行节点是同一个对象
+    # （同一张白板卡在两边被先后保存过，只是时间戳等字段不同而被改号）时才视为重复卡，保留
+    # 底库版本；底库重建/重排后链首行常常是待并入库里真实的一张新卡（对象与底库撞号已改到新号），
+    # 这时必须接入图库，否则会少一张卡（v2.6.1 的“链首行=底板副本”假设会误删真实卡片）。
+    dropB7 = set()
+    if listA7 and listB7:
+        _bid = listB7[0]
+        if _bid in setA7:
+            skipped_base_row = mp[_bid]
+            dropB7.add(mp[_bid])
+    newB7 = [x for x in listB7m if x not in setA7 and x not in dropB7]
+    if skipped_base_row is not None:
+        log("待并入库的链首行 %x 与底库行节点同源（同一张卡片的旧版本），保留底库版本、不重复接入图库" % listB7[0])
     if listA7:
         merged7 = [listA7[0]] + newB7 + listA7[1:]
     elif newB7:
@@ -1645,7 +1736,7 @@ def _merge_kv(A, B, log=None):
     info = {
         "remapped": len(fresh), "mp": mp, "rows": merged7, "records": merged5,
         "skipped_row": skipped_base_row, "holders": len(holders),
-        "edge_conflicts": edge_conf,
+        "edge_conflicts": edge_conf, "edges_skipped": edges_skipped,
     }
     return puts, info
 
@@ -1774,6 +1865,7 @@ def merge_store(base_dir, extra_dir, out_dir=None, log=None):
             "rows": info["rows"], "records": info["records"],
             "cards": len(info["rows"]), "holders": info["holders"],
             "skipped_row": info["skipped_row"], "edge_conflicts": info["edge_conflicts"],
+            "edges_skipped": info.get("edges_skipped", 0),
         }
 
 
@@ -3857,9 +3949,13 @@ def cmd_merge(args):
     print("  改号对象：%d 个；图库卡片：%d 张；记录链节点：%d 个"
           % (res["remapped"], res["cards"], len(res["records"])))
     if res.get("skipped_row") is not None:
-        print("  已忽略待并入库里重复的底板行：%x" % res["skipped_row"])
+        print("  待并入库的链首行与底库行节点同源（同一张卡的旧版本），已保留底库版本、不重复建卡：%x"
+              % res["skipped_row"])
+    if res.get("edges_skipped"):
+        print("  待并入库独有的库级边 %d 条不并入（自 v2.6.2 起只并入对象与索引，避免白板启动闪退）"
+              % res["edges_skipped"])
     if res.get("edge_conflicts"):
-        print("  （边冲突保留底库：%d 条）" % res["edge_conflicts"])
+        print("  （同键边冲突 %d 条，保留底库版本）" % res["edge_conflicts"])
     if args.apply:
         if not args.yes:
             print("\n未加 --yes，未写入本机白板。输出库在：%s" % res["out"])
