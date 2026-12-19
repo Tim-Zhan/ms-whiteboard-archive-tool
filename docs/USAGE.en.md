@@ -2,7 +2,7 @@
 
 Step-by-step guide for backing up, restoring and migrating Microsoft Whiteboard (Windows desktop) local data.
 
-Applies to: v2.5.0 | [简体中文](USAGE.md) | [Back to README](../README.en.md) | Downloads: [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
+Applies to: v2.5.1 | [简体中文](USAGE.md) | [Back to README](../README.en.md) | Downloads: [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
 
 > This guide mirrors the in-app "Guide" tab. Switch 简体中文 / English at the top right of the app window.
 
@@ -68,7 +68,7 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ### Reading the result
 · Archive location: Documents\MSWB-存档\MSWB-Backup-YYYYMMDD-HHMMSS\ (the same-named .zip is the compressed copy).
 · The archive records size, modified time and SHA-256 for every file. Verify it later on the Advanced · Backup & Restore tab, or with the CLI: mswb.py verify.
-· Mismatch or missing files mean the archive was not written completely (disk full, security software blocking, or an unreadable source file). Do not use that archive: free some disk space, run "Save Archive" again, and report the message as a project issue.
+· Mismatch or missing files mean the archive was not written completely (disk full, security software blocking, or an unreadable source file). Do not use that archive: free some disk space, run "Save Archive" again; if it still fails, report the message on the project's Issues page.
 
 ### Notes
 · Saving only reads data and never modifies anything, so it also works while the app is running; for a consistent snapshot, exiting the app first is still recommended.
@@ -169,8 +169,8 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ### Notes
 · Turning off "Enable scheduled auto backup" and saving removes the scheduled task but keeps existing archives.
 · Manual "① Save Archive" is also subject to the retention limit; set it to 0 or a larger number if you want to keep older archives.
-· If you move the program (exe or source folder), open the settings and click "Save & Apply" again so the scheduled task points to the new path.
-· Command-line equivalents: py mswb.py autobackup (uses the settings to back up once and prune), or py mswb.py backup --keep 5.
+· If you move the program folder, open the settings and click "Save & Apply" again so the scheduled task points to the new path.
+· The same can be done from the command line: py mswb.py autobackup (uses the settings to back up once and prune), or py mswb.py backup --keep 5.
 
 ---
 
@@ -324,7 +324,7 @@ No. It never connects to the network, has no telemetry, and only reads/writes lo
 It belongs to a different whiteboard app and is unrelated to Microsoft Whiteboard. Scanning only counts how many files were skipped.
 
 ### How do I use the command line?
-Every feature has a CLI equivalent, for example:
+Every GUI feature is also available from the command line, which is handy for batch or scheduled use, for example:
 $ py mswb.py backup
 $ py mswb.py verify "D:\archive-folder"
 $ py mswb.py pack "D:\archive-folder" -o D:\wb.mswbpack
