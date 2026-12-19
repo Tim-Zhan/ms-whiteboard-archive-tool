@@ -2,7 +2,7 @@
 
 Microsoft Whiteboard（Windows 桌面版）本地数据的备份、还原与迁移操作指南。
 
-适用版本：v2.5.1 ｜ [English](USAGE.en.md) ｜ [返回 README](../README.md) ｜ 软件下载见 [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
+适用版本：v2.5.2 ｜ [English](USAGE.en.md) ｜ [返回 README](../README.md) ｜ 软件下载见 [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases)
 
 > 本指引与软件内「使用指引」页内容一致。软件界面右上角可切换 简体中文 / English。
 
@@ -154,9 +154,10 @@ Microsoft Whiteboard（Windows 桌面版）本地数据的备份、还原与迁�
 ### 开启与设置
 1. 在「概览」页点击「自动备份设置…」（也可在使用指引左侧选择本场景后点击底部按钮）。
 2. 勾选「启用定时自动备份（Windows 计划任务）」。
-3. 选择频率：
-   · 每天：指定时间（HH:MM，24 小时制），例如 12:00；
-   · 每隔 N 小时：N 为 1–23。
+3. 选择周期（按天、周或月）并填写执行时间（HH:MM，24 小时制）：
+   · 按天：每 N 天，N 为 1–365（1 即每天），例如每 1 天 12:00；
+   · 按周：每 N 周的星期几，N 为 1–52，例如每 1 周 周一 09:00；
+   · 按月：每 N 个月的第几天，N 为 1–12，日期为 1–28（保证每月都有这一天），例如每 1 个月 1 日 12:00。
 4. 设置「最多保留存档数」：默认 10；填 0 表示不限制。
 5. 点击「保存并应用」。工具会注册名为 MSWB-ArchiveTool-AutoBackup 的 Windows 计划任务，状态显示"已注册"即生效。
 
