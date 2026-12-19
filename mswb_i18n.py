@@ -497,10 +497,21 @@ STRINGS = {
         # 自动备份与保留数量
         "auto.row": "自动备份：{status}",
         "auto.status.off": "已关闭",
-        "auto.status.daily": "每天 {time} 自动备份 · 最多保留 {keep} 份存档",
-        "auto.status.daily_unlimited": "每天 {time} 自动备份 · 存档数量不限",
-        "auto.status.hourly": "每 {hours} 小时自动备份 · 最多保留 {keep} 份存档",
-        "auto.status.hourly_unlimited": "每 {hours} 小时自动备份 · 存档数量不限",
+        "auto.status.keep": "{period} · 最多保留 {keep} 份存档",
+        "auto.status.unlimited": "{period} · 存档数量不限",
+        "auto.period.daily": "每天 {time} 自动备份",
+        "auto.period.days": "每 {days} 天 {time} 自动备份",
+        "auto.period.weekly": "每{weekday} {time} 自动备份",
+        "auto.period.weeks": "每 {weeks} 周的{weekday} {time} 自动备份",
+        "auto.period.monthly": "每月 {day} 日 {time} 自动备份",
+        "auto.period.months": "每 {months} 个月 {day} 日 {time} 自动备份",
+        "auto.weekday.MON": "周一",
+        "auto.weekday.TUE": "周二",
+        "auto.weekday.WED": "周三",
+        "auto.weekday.THU": "周四",
+        "auto.weekday.FRI": "周五",
+        "auto.weekday.SAT": "周六",
+        "auto.weekday.SUN": "周日",
         "auto.status.task_missing": "（计划任务未注册）",
         "auto.last": "最近自动备份：{when}",
         "auto.last.never": "尚无",
@@ -508,20 +519,27 @@ STRINGS = {
         "auto.dlg.title": "自动备份与存档保留",
         "auto.dlg.enable": "启用定时自动备份（Windows 计划任务）",
         "auto.dlg.mode": "执行频率",
-        "auto.dlg.mode.daily": "每天",
-        "auto.dlg.mode.hourly": "每隔",
-        "auto.dlg.at": "时间（HH:MM）",
-        "auto.dlg.hours": "小时（1–23）",
+        "auto.dlg.mode.daily": "按天：每",
+        "auto.dlg.days": "天",
+        "auto.dlg.mode.weekly": "按周：每",
+        "auto.dlg.weeks": "周",
+        "auto.dlg.mode.monthly": "按月：每",
+        "auto.dlg.months": "个月的第",
+        "auto.dlg.month_day": "日",
+        "auto.dlg.at": "执行时间（HH:MM）",
         "auto.dlg.keep": "最多保留存档数（0 = 不限制）",
         "auto.dlg.keep.hint": "每次备份（手动或自动）完成后，超出数量的最旧存档（目录与同名 zip）会被自动清理。",
         "auto.dlg.task": "计划任务状态：{state}",
         "auto.task.on": "已注册",
         "auto.task.off": "未注册",
-        "auto.dlg.note": "定时备份由 Windows 计划任务在后台执行：即使本工具窗口未打开，也会按计划调用程序完成备份并应用保留数量。本工具不联网。",
+        "auto.dlg.note": "定时备份由 Windows 计划任务在后台执行：即使本工具窗口未打开，也会按计划调用程序完成备份并应用保留数量。按月仅支持 1–28 日（保证每个月都有这一天）。本工具不联网。",
         "auto.dlg.save": "保存并应用",
         "auto.dlg.valid.time": "时间格式应为 HH:MM（00:00–23:59）。",
-        "auto.dlg.valid.hours": "间隔应为 1–23 的整数小时。",
         "auto.dlg.valid.keep": "保留数量应为 0–999 的整数（0 表示不限制）。",
+        "auto.dlg.valid.days": "天数应为 1–365 的整数。",
+        "auto.dlg.valid.weeks": "周数应为 1–52 的整数。",
+        "auto.dlg.valid.months": "月数应为 1–12 的整数。",
+        "auto.dlg.valid.month_day": "日期应为 1–28 的整数（保证每个月都有这一天）。",
         "auto.dlg.saved.title": "自动备份设置已保存",
         "auto.dlg.saved.msg": "{status}\n计划任务：{task}\n最近自动备份：{last}",
         "auto.dlg.sched_fail": "设置已保存，但 Windows 计划任务注册失败：\n{err}\n\n定时自动备份尚未生效，请检查系统任务计划程序或权限。",
@@ -940,10 +958,21 @@ STRINGS = {
         # Auto backup & retention
         "auto.row": "Auto backup: {status}",
         "auto.status.off": "Off",
-        "auto.status.daily": "Daily at {time} · keep latest {keep} archives",
-        "auto.status.daily_unlimited": "Daily at {time} · unlimited archives",
-        "auto.status.hourly": "Every {hours} h · keep latest {keep} archives",
-        "auto.status.hourly_unlimited": "Every {hours} h · unlimited archives",
+        "auto.status.keep": "{period} · keep latest {keep} archives",
+        "auto.status.unlimited": "{period} · unlimited archives",
+        "auto.period.daily": "Daily at {time}",
+        "auto.period.days": "Every {days} days at {time}",
+        "auto.period.weekly": "Every {weekday} at {time}",
+        "auto.period.weeks": "Every {weeks} weeks on {weekday} at {time}",
+        "auto.period.monthly": "Monthly on day {day} at {time}",
+        "auto.period.months": "Every {months} months on day {day} at {time}",
+        "auto.weekday.MON": "Monday",
+        "auto.weekday.TUE": "Tuesday",
+        "auto.weekday.WED": "Wednesday",
+        "auto.weekday.THU": "Thursday",
+        "auto.weekday.FRI": "Friday",
+        "auto.weekday.SAT": "Saturday",
+        "auto.weekday.SUN": "Sunday",
         "auto.status.task_missing": " (scheduled task not registered)",
         "auto.last": "Last auto backup: {when}",
         "auto.last.never": "Never",
@@ -951,10 +980,14 @@ STRINGS = {
         "auto.dlg.title": "Auto Backup & Retention",
         "auto.dlg.enable": "Enable scheduled auto backup (Windows Task Scheduler)",
         "auto.dlg.mode": "Frequency",
-        "auto.dlg.mode.daily": "Daily",
-        "auto.dlg.mode.hourly": "Every",
-        "auto.dlg.at": "Time (HH:MM)",
-        "auto.dlg.hours": "hours (1–23)",
+        "auto.dlg.mode.daily": "Daily: every",
+        "auto.dlg.days": "day(s)",
+        "auto.dlg.mode.weekly": "Weekly: every",
+        "auto.dlg.weeks": "week(s) on",
+        "auto.dlg.mode.monthly": "Monthly: every",
+        "auto.dlg.months": "month(s) on day",
+        "auto.dlg.month_day": "of the month",
+        "auto.dlg.at": "Run at (HH:MM)",
         "auto.dlg.keep": "Max archives to keep (0 = unlimited)",
         "auto.dlg.keep.hint": "After every backup (manual or scheduled), the oldest archives beyond "
                               "this limit (folder and matching zip) are removed automatically.",
@@ -963,17 +996,22 @@ STRINGS = {
         "auto.task.off": "Not registered",
         "auto.dlg.note": "Scheduled backups run in the background via Windows Task Scheduler: even "
                          "when this window is closed, the program is invoked on schedule to back up "
-                         "and apply the retention limit. The tool never goes online.",
+                         "and apply the retention limit. Monthly mode supports days 1–28 only "
+                         "(so the day exists in every month). The tool never goes online.",
         "auto.dlg.save": "Save & Apply",
         "auto.dlg.valid.time": "Time must be HH:MM (00:00–23:59).",
-        "auto.dlg.valid.hours": "Interval must be an integer from 1 to 23 hours.",
         "auto.dlg.valid.keep": "Keep count must be an integer from 0 to 999 (0 = unlimited).",
+        "auto.dlg.valid.days": "Days must be an integer from 1 to 365.",
+        "auto.dlg.valid.weeks": "Weeks must be an integer from 1 to 52.",
+        "auto.dlg.valid.months": "Months must be an integer from 1 to 12.",
+        "auto.dlg.valid.month_day": "Day of month must be an integer from 1 to 28 "
+                                    "(so it exists in every month).",
         "auto.dlg.saved.title": "Auto Backup Settings Saved",
         "auto.dlg.saved.msg": "{status}\nScheduled task: {task}\nLast auto backup: {last}",
         "auto.dlg.sched_fail": "Settings were saved, but registering the Windows scheduled task "
-                               "failed:\n{err}\n\nScheduled auto backup is not active yet; check Task "
+                               "failed://n{err}//n//nScheduled auto backup is not active yet; check Task "
                                "Scheduler or your permissions.",
-        "auto.dlg.task_del_fail": "Settings were saved, but removing the old scheduled task failed:\n{err}",
+        "auto.dlg.task_del_fail": "Settings were saved, but removing the old scheduled task failed://n{err}",
 
         # Classification labels (list tags)
         "verdict.native": "Whiteboard · native",
@@ -1117,24 +1155,50 @@ def diagnose(facts):
             "lines": state_lines(facts)}
 
 
+WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+
+
+def _int_between(v, lo, hi, default):
+    try:
+        n = int(v)
+        if lo <= n <= hi:
+            return n
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
 def auto_status_text(settings, task_registered=True):
     """自动备份设置的摘要文字（不含计划任务缺失提示）。"""
     s = settings or {}
     if not s.get("auto_enabled"):
         return T("auto.status.off")
-    try:
-        keep = int(s.get("keep_max") or 0)
-    except (TypeError, ValueError):
-        keep = 0
-    if s.get("schedule_mode") == "hourly":
-        try:
-            hrs = int(s.get("interval_hours") or 24)
-        except (TypeError, ValueError):
-            hrs = 24
-        key = "auto.status.hourly" if keep > 0 else "auto.status.hourly_unlimited"
-        return T(key, hours=hrs, keep=keep)
-    key = "auto.status.daily" if keep > 0 else "auto.status.daily_unlimited"
-    return T(key, time=s.get("schedule_time") or "12:00", keep=keep)
+    keep = _int_between(s.get("keep_max"), 0, 999, 0)
+    mode = s.get("schedule_mode")
+    if mode not in ("daily", "weekly", "monthly"):
+        mode = "daily"
+    t = s.get("schedule_time") or "12:00"
+    if mode == "weekly":
+        code = s.get("weekday") if s.get("weekday") in WEEKDAYS else "MON"
+        wd = T("auto.weekday." + code)
+        weeks = _int_between(s.get("interval_weeks"), 1, 52, 1)
+        if weeks == 1:
+            period = T("auto.period.weekly", weekday=wd, time=t)
+        else:
+            period = T("auto.period.weeks", weeks=weeks, weekday=wd, time=t)
+    elif mode == "monthly":
+        months = _int_between(s.get("interval_months"), 1, 12, 1)
+        day = _int_between(s.get("month_day"), 1, 28, 1)
+        key = "auto.period.monthly" if months == 1 else "auto.period.months"
+        period = T(key, months=months, day=day, time=t)
+    else:
+        days = _int_between(s.get("interval_days"), 1, 365, 1)
+        if days == 1:
+            period = T("auto.period.daily", time=t)
+        else:
+            period = T("auto.period.days", days=days, time=t)
+    key = "auto.status.keep" if keep > 0 else "auto.status.unlimited"
+    return T(key, period=period, keep=keep)
 
 
 def auto_row_text(settings, task_registered=True):
@@ -1423,9 +1487,10 @@ GUIDE = {
 ## 开启与设置
 1. 在「概览」页点击「自动备份设置…」（也可在使用指引左侧选择本场景后点击底部按钮）。
 2. 勾选「启用定时自动备份（Windows 计划任务）」。
-3. 选择频率：
-   · 每天：指定时间（HH:MM，24 小时制），例如 12:00；
-   · 每隔 N 小时：N 为 1–23。
+3. 选择周期（按天、周或月）并填写执行时间（HH:MM，24 小时制）：
+   · 按天：每 N 天，N 为 1–365（1 即每天），例如每 1 天 12:00；
+   · 按周：每 N 周的星期几，N 为 1–52，例如每 1 周 周一 09:00；
+   · 按月：每 N 个月的第几天，N 为 1–12，日期为 1–28（保证每月都有这一天），例如每 1 个月 1 日 12:00。
 4. 设置「最多保留存档数」：默认 10；填 0 表示不限制。
 5. 点击「保存并应用」。工具会注册名为 MSWB-ArchiveTool-AutoBackup 的 Windows 计划任务，状态显示"已注册"即生效。
 
@@ -1734,9 +1799,10 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 ## Enable and configure
 1. On the Overview tab click "Auto Backup Settings…" (or pick this scenario in the Guide tab and click the button at the bottom).
 2. Tick "Enable scheduled auto backup (Windows Task Scheduler)".
-3. Choose the frequency:
-   · Daily: a fixed time (HH:MM, 24-hour clock), e.g. 12:00;
-   · Every N hours: N from 1 to 23.
+3. Choose the interval (days, weeks or months) and the run time (HH:MM, 24-hour clock):
+   · Daily: every N days, N from 1 to 365 (1 = every day), e.g. every 1 day at 12:00;
+   · Weekly: every N weeks on a weekday, N from 1 to 52, e.g. every 1 week on Monday at 09:00;
+   · Monthly: every N months on a day of month, N from 1 to 12 and day 1–28 (so it exists in every month), e.g. every 1 month on day 1 at 12:00.
 4. Set "Max archives to keep": default 10; 0 means unlimited.
 5. Click "Save & Apply". The tool registers a Windows scheduled task named MSWB-ArchiveTool-AutoBackup; the status shows "Registered" once active.
 
