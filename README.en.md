@@ -6,9 +6,9 @@ Backup, verification, restore and cross-device migration tool for Microsoft Whit
 
 Both the GUI and the command line are built on the Python standard library only — no third-party dependencies, no network access. The interface and documentation are bilingual (简体中文 / English), and the app includes a built-in "Guide" tab covering every scenario.
 
-Version 2.4.0 ｜ MIT License
+Version 2.5.0 ｜ MIT License
 
-> For step-by-step instructions (12 scenarios: quick start, save archive, restore archive, restore history, create restore point, export/import migration pack, reinstall/new PC, upgrade & downgrade, troubleshooting, FAQ, scope & limits) see **[Usage Guide docs/USAGE.en.md](docs/USAGE.en.md)** ([简体中文](docs/USAGE.md)). Download from [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases).
+> For step-by-step instructions (13 scenarios: quick start, save archive, restore archive, restore history, create restore point, auto backup & retention, export/import migration pack, reinstall/new PC, upgrade & downgrade, troubleshooting, FAQ, scope & limits) see **[Usage Guide docs/USAGE.en.md](docs/USAGE.en.md)** ([简体中文](docs/USAGE.md)). Download from [Releases](https://github.com/Tim-Zhan/ms-whiteboard-archive-tool/releases).
 
 ![Overview](docs/screenshot.png)
 
@@ -75,8 +75,11 @@ Double-click `MSWB存档工具.exe` to start. It opens on the Overview tab with 
 | **④ Import Migration Pack** | Target device | Pick a `.mswbpack`, `.zip` or archive folder → unpack and verify every file → close the app → write to this PC |
 | **⑤ Restore History** | When a write result is not as expected | Lists automatic pre-write backups → pick a time point → close the app → back up current data again → replace the store → verify every file |
 | **⑥ Create Restore Point** | Before major changes | Immediately copies the current store to `<store>.rollback-<timestamp>`; restorable from ⑤ |
+| **Auto backup** | Regular unattended archiving | Enable in "Auto Backup Settings…": Windows Task Scheduler runs a full backup in the background daily at a chosen time or every N hours (1–23); set "archives to keep" (default 10, 0 = unlimited) and the oldest excess archives are pruned after every backup |
 
-The status area shows three items: number and size of local stores, latest archive, and number of restorable history versions.
+The status area shows: number and size of local stores, latest archive, number of restorable history versions, plus the auto-backup status (Off / daily or every N hours · keep N archives · last auto backup time) with an "Auto Backup Settings…" button.
+
+**Progress display**: Save Archive, Restore Archive, Export / Import Migration Pack, Restore History, Create Restore Point, Compatibility Check, pack / unpack, whiteboard rendering, export analysis and store dump all run in the background. The bottom status bar shows the current stage, file index and percentage in real time with a determinate progress bar (prepare → copy / write / verify / compress stage by stage), reaching 100% on completion.
 
 **Pre-write backup is mandatory.** Every operation that modifies the local store (② Restore, ④ Import, ⑤ Restore History) first copies the whole store to `<store>.pre-restore-<timestamp>` and checks file counts; a mismatch aborts without modifying data. Restore operations themselves back up first, so you can roll back step by step.
 
@@ -84,16 +87,23 @@ The other tabs are advanced features: backup & restore details, local store anal
 
 ### Built-in Guide & Languages
 
-- **Guide tab**: the second tab "Guide" contains step-by-step instructions for 12 scenarios (Quick Start, Save Archive, Restore Archive, Restore History, Create Restore Point, Export Migration Pack, Import Migration Pack, Reinstall/Uninstall/New PC, Upgrade & Downgrade, Status & Troubleshooting, FAQ, Scope & Limits). The top of the page diagnoses the current state, suggests the next step, and runs the matching action with one click.
+- **Guide tab**: the second tab "Guide" contains step-by-step instructions for 13 scenarios (Quick Start, Save Archive, Restore Archive, Restore History, Create Restore Point, Auto Backup & Retention, Export Migration Pack, Import Migration Pack, Reinstall/Uninstall/New PC, Upgrade & Downgrade, Status & Troubleshooting, FAQ, Scope & Limits). The top of the page diagnoses the current state, suggests the next step, and runs the matching action with one click.
 - **Status diagnosis**: the Overview status area also shows advice for the current situation (e.g. "no archive yet → save one first", "the app is running → close it before writing").
 - **Languages**: all UI text comes from `mswb_i18n.py`, supporting 简体中文 / English. The first launch picks the language from the system locale; the drop-down at the top right switches at any time and the choice is stored in `%LOCALAPPDATA%\MSWB-ArchiveTool\lang.txt`. CLI output from `doctor` / `check` / `info`, etc. follows the selected language too.
 - **Documentation**: `README.md` / `README.en.md` and `docs/USAGE.md` / `docs/USAGE.en.md` are provided in both languages.
+
+### Auto Backup & Retention
+
+- **Scheduled auto backup**: tick "Enable scheduled auto backup" in "Auto Backup Settings…" on the Overview tab and choose "Daily at HH:MM" or "Every N hours (1–23)". Saving registers the Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup`, which runs a full backup silently in the background at the scheduled time (same content as ① Save Archive: stores + manifest + zip), even when this app window is closed.
+- **Retention count**: the same dialog sets "maximum archives to keep" (default 10, range 0–999, 0 = unlimited). The rule applies to both manual and automatic backups: after each successful backup only the latest N archives are kept (folder and same-named zip count as one) and older ones are removed; the archive just created is always protected.
+- **Where settings live**: `%LOCALAPPDATA%\MSWB-ArchiveTool\settings.json` (shared with the UI language); the auto-backup log is `auto-backup.log` in the same folder. Turning the switch off and saving removes the scheduled task without deleting existing archives; if you move the program, save the settings again to update the task path.
 
 ### Command-line equivalents
 
 ```bat
 py mswb.py scan
-py mswb.py backup -o D:\whiteboard-backup
+py mswb.py backup -o D:\whiteboard-backup --keep 5
+py mswb.py autobackup
 py mswb.py verify  "D:\whiteboard-backup\MSWB-Backup-20261212-231910"
 py mswb.py mark
 py mswb.py rollback --list
@@ -109,6 +119,8 @@ py mswb.py restore "D:\wb-unpacked\MSWB-Backup-20261212-231910" --yes
 | Capability | Status | Notes |
 |---|---|---|
 | Full-store backup / verify / restore | Implemented | SHA-256 per file, plus `index.json` presence and readability check; test sample 119 files / 79.7 MB all pass |
+| Scheduled auto backup / retention | Implemented | Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup` (daily at a set time or every 1–23 hours); after each backup the oldest archives beyond the retention count are removed (default 10, 0 = unlimited), the just-created one is always protected |
+| Operation progress display | Implemented | Every long-running operation reports staged progress (copy / write / verify / compress / extract / pack / read, etc.); the status bar and progress bar update the percentage live and reach 100% on completion |
 | Migration pack pack / unpack | Implemented | 79.7 MB → 23.7 MB; after unpack 119 match / 0 mismatch / 0 missing; per-member extraction rejects absolute paths and `../` entries |
 | Automatic pre-write backup | Implemented | Saved as `<store>.pre-restore-<timestamp>`; file counts checked before continuing, abort on mismatch |
 | Restore history (⑤ / `rollback`) | Implemented | List backup points → clear target store → write back the whole store → verify per file against the backup. Regression: delete one `.ldb`, append garbage to `CURRENT`, add extra files → after restore 110 files / 110 match / extra files gone; the restore itself backs up first |
@@ -233,7 +245,8 @@ MSWB-Backup-20261212-231910/
 | Command | Purpose |
 |---|---|
 | `scan` | Scan local stores and `.whiteboard` files (with initial authenticity check; reports skipped `.zclboard` counts) |
-| `backup [-o DIR] [--no-zip]` | Full backup |
+| `backup [-o DIR] [--no-zip] [--keep N]` | Full backup; after it finishes, prunes the oldest archives by the retention count (`--keep 0` disables pruning) |
+| `autobackup [--keep N]` | Run one automatic backup: backs up with the saved settings and applies retention (used by Task Scheduler) |
 | `verify ARCHIVE` | Verify an archive (folder or zip) |
 | `list ARCHIVE` | List archive contents |
 | `restore ARCHIVE [--to DIR] --yes [--force] [--as NAME]` | Restore (whole-store replacement); follows the app's current store name by default, `--as` forces a name |
@@ -313,9 +326,11 @@ MSWB-存档工具/
 - CLI or scripts: `py mswb.py …` (Python 3.8+); the exe only contains the GUI.
 - Windows' built-in `python` may lack tkinter's `init.tcl`; use `py` / `pyw` to run the GUI from source.
 - Archives are saved to `Documents\MSWB-存档` by default.
+- User settings (UI language, auto-backup schedule, retention count, last auto-backup time) live in `%LOCALAPPDATA%\MSWB-ArchiveTool\settings.json`; the auto-backup log is `auto-backup.log` in the same folder.
 
 ### Version History
 
+- **2.5.0** | 2026-12-19 — Added operation progress bars, scheduled auto backup and archive retention: all long-running operations (Save / Restore Archive, Export / Import Migration Pack, Restore History, Create Restore Point, Compatibility Check, pack / unpack, whiteboard rendering, export analysis, store dump) now report staged progress, and the bottom status bar and progress bar show the stage, index and percentage live, reaching 100% on completion; the Overview tab gained "Auto Backup Settings…" to enable the Windows Task Scheduler task `MSWB-ArchiveTool-AutoBackup` (daily at a set time or every 1–23 hours, silent full backup in the background) and set the maximum archives to keep (default 10, 0 = unlimited, applies to manual and automatic backups, the just-created archive is protected); the Guide gained an "Auto Backup & Retention" scenario (13 in total); CLI gained `autobackup` and `backup --keep`.
 - **2.4.0** | 2026-12-19 — Added built-in guide and bilingual UI: the "Guide" tab covers 12 scenarios (Quick Start, Save Archive, Restore Archive, Restore History, Create Restore Point, Export Migration Pack, Import Migration Pack, Reinstall/New PC, Upgrade & Downgrade, Status & Troubleshooting, FAQ, Scope & Limits); the top of the page diagnoses the current state and suggests and runs the next step; Overview status area gained state advice; all UI strings moved into `mswb_i18n.py` with live 简体中文 / English switching and persisted choice, auto-selected from the system locale on first launch; CLI `doctor` / `check` output follows the language; added `README.en.md`, `docs/USAGE.md`, `docs/USAGE.en.md`.
 - **2.3.6** | 2026-12-19 — Fixed edge cases in archive verification and rendering: archive verification now also checks that `index.json` exists and is readable, reporting missing/corrupt index as a problem and aborting import; reading zip archives and unpacking migration packs now extracts member by member, rejecting absolute paths and `../` entries; when a package on the target PC has no `LocalState` folder yet, restore follows the other package's current store name so main and Optimized stores stay consistent; store reading only uses table files still active in `MANIFEST`, ignoring stale `.ldb` files left on disk; failed restore-point creation cleans up restore points made for other packages in the same run; SVG rendering writes to a temp file first and replaces the target PNG on success, never reusing a stale image, and errors immediately if the source is missing; large record values in `dump` get a hex preview; compatibility check runs in a background thread, opening the export folder uses unified error handling, and a failed process check is treated as "still running".
 - **2.3.5** | 2026-12-19 — Fixed store detection and restore verification: when a `LocalState` has a standard `SURFACE-*` store, non-standard-named LevelDB copies are no longer treated as local stores; restore verifies SHA-256 per file against the manifest and aborts before touching data on missing, extra or mismatching files; old archives with multiple same-package folders only restore the standard store matching the target name, otherwise abort; rollback checks source folder validity; restore point creation picks the source by newest file time; failed backups clean up partial output and same-second names get a suffix; packing writes a temp file first and failed unpack verification removes the extracted folder; scanning skips already-unpacked archive folders; the UI checks that the app is not running before restoring from advanced tabs too, and preview rendering moved to a background thread.
