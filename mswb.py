@@ -12,8 +12,8 @@ mswb.py — Microsoft Whiteboard 白板存档工具（核心库 + 命令行）
 
 五件事：
   1) 备份 / 校验 / 恢复   本机微软白板应用的本地库与图片资产，SHA-256 逐文件校验、可回滚
-  2) 融合两份存档         把两份各自独立的白板库并成一份（对象并集 + 撞号重映射 + 图库行链拼接），
-                          融合后图库同时列出双方全部白板、各自内容逐张可打开（v2.6.0）
+  2) 融合两份存档         把两份白板库并成一份（同源就地复活 + 桶链拼接 / 异源改号隔离），
+                          融合后图库同时列出双方全部白板、各自内容逐张可打开、可逐张删除（v2.6.4）
   3) 迁移包               备份 + 白板文件 + 清单 → 单个 .mswbpack，另一台机器上校验后落地
   4) 解析本地库            自研 LevelDB 只读读取器：键/类名统计、资产还原、文本抢救
   5) 白板文件甄别          .whiteboard 到底是真 Fluid 容器、还是自己造的合成文件；结构树 / 往返重建
@@ -61,7 +61,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.6.2"
+VERSION = "2.6.4"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -1273,33 +1273,41 @@ def _asset_files(dbdir):
 #   · 页 0x1c6404：白板记录链。头节点 0x1c6905，[8]=next、[9]=prev，节点里存着
 #     白板 GUID、编辑时间（.NET ticks，UTC）和记录元数据。
 # 链表节点里的指针都是 (对象ID<<8)|标志位，对象 ID 是 8 字节大端。
-# 两份来自同一底库的存档会大面积“同号不同值”（随机 GUID、next/prev 指针、时间戳），
-# 所以融合按三步做：
-#   1) 对象并集 + 撞号重映射：B（extra）里与 A（base）同号但内容不同的对象整棵搬到
-#      新号段（不动点迭代，指针同步改写）。两页的骨架对象（_MRG_CORE）与底库对象
-#      （ID<0x1e6210）不搬；但 B 卡片依赖图闭包里与 A「同号不同值」的少量低号对象
-#      （如 B 那张 23:23 白板的行节点恰好和 A 的记录页节点撞号）必须强制改号隔离，
-#      否则 B 的卡片会指到 A 的对象上（v2.6.2 起；依赖图从 B 的两条链 DFS 得出，
-#      与 A 完全相同的共享对象和 core 不展开）。
-#   2) 行链拼接：A 的行全部保留；B 的行按 next 顺序接在 A 的链首行之后。B 的链首行
-#      只有在其对象 ID 本身就是 A 行链上的某个行节点（同一张卡在两边先后保存过、
-#      只是时间戳不同）时才视为重复卡、保留 A 的版本；否则它就是一张真实的新卡
-#      （例如底库删掉重建后，B 的链首行正是 B 里最新的一张白板），必须接进图库。
-#      原生布局：链首行之后第一个节点是唯一的 73 字节/0x61 短节点（没有 prev 槽，
-#      [8]=记录），其余节点是 81 字节/0xE1（[7]=next、[8]=prev、[9]=记录），prev
-#      反向成环，尾节点的 next 指回链首行。
-#   3) 记录链重排（头节点后第一个是 73 字节/0x65，其余 81 字节/0xE5）、表头持有者
-#      计数（0x1c63a3 末尾 u32）与 key0 水位（b"\0"*8）同步刷新，写进新 .log 并更新 MANIFEST。
-#   4) 26 字节边（<parent><child><tag><payload>→节点）不再从 B 并入（_MRG_MERGE_EDGES=False）：
-#      v2.6.1 把 B 新增的 633 条边也写进融合库，其中如 1c10f4→1e52d2 这类边与 A 的图结构
-#      冲突，官方白板启动即闪退；实测只并入 B 的对象 + 24 字节索引（不并入 B 的边）时
-#      启动正常、图库齐全、逐张可开可编辑（v2.6.2 修复）。
-# 实测（官方 20.11214.5532）：融合后的库在图库里同时列出双方全部白板，
-# 逐张打开后各自的手写内容都在。
+# 融合分两种模式（v2.6.4 起自动判定）：
+#
+# A) 同源存档就地复活融合（_merge_kv_inplace）：两份存档来自同一台电脑 / 同一份底库
+#    （所有同号 GUID 对象的前 16 字节 GUID 都一致）。同号对象大多只是同一逻辑对象的
+#    不同版本（页搬迁、后续编辑、底库删卡后留下的墓碑），绝不能改号：v2.6.3 把
+#    “同号不同值”对象整棵改号并改指页槽边，会破坏存储页索引槽表，导致图库正常、
+#    删除白板时闪退（WhiteboardWRT+0x78bdad，索引里查不到条目、空指针解引用）。
+#   1) 底库 A 原样保留；B 独有对象、缺失的边/索引原样并入（不改号）；GUID 对象同号
+#      且前 16 字节 GUID 相同用 B 版本覆盖底库；同号同键的边/索引冲突保留底库版本。
+#   2) 底库只剩余删卡墓碑、而 B 里仍活着的那张白板：行/列/记录骨架对象用 B 的活版本
+#      就地覆盖（保留原号），行链与记录链再把它接回去。
+#   3) 存储引擎桶链拼接：57 字节/0xE0 桶头（[5]=链尾、[6]=链首）在 A、B 各有一份时，
+#      只保留一侧会让另一侧白板在索引里不可达——删它时应用找不到对应条目而闪退。
+#      条目 65 字节/0xE4（[6]=prev、[7]=next，链尾 next 指向共享哨兵）按两条链求
+#      并集：不相交时 A 链在前、B 链在后；删卡后两侧共享部分节点时公共节点不重复、
+#      不成环；桶头 [6]/[5] 指向新链首/链尾，条目 prev/next 全部重写。
+#   4) 行链按官方真实布局重写：锚点 0x1c63d7 的 [7]=链首；每行 [7]=prev、[8]=next；
+#      尾节点是唯一的 73 字节/0x61 短节点（[8]=记录，prev 指向倒数第二行），其余为
+#      81 字节/0xE1（[9]=记录）；链首行的 prev 指向尾节点成环。v2.6.3 误把 [7] 当
+#      next、把“链首的下一行”当短节点，会把行链写乱（图库少卡或打开空白）。
+#   5) 记录链重排（头节点 0x1c6905 的 [8]=最新、[9]=最旧；最新 73 字节/0x65，其余
+#      81 字节/0xE5）、表头持有者计数（0x1c63a3 末尾 u32）与 key0 水位同步刷新。
+#   6) 同一块白板（行元数据 GUID 相同）只保留一张卡，不重复接入图库。
+#
+# B) 异源改号隔离融合（_merge_kv_legacy）：两份存档同号 GUID 对象 GUID 不同（来自
+#    不同电脑/不同安装的底库）。沿用 v2.6.3 的思路：B 与 A 同号不同值的对象整棵搬到
+#    新号段，指针与页槽边同步改写，同键边冲突保留底库版本，行链/记录链同上重排。
+#
+# 实测（官方 20.11214.5532，v2.6.4）：底库 1 卡 + 另一份存档 2 卡的真机数据融合后，
+# 图库同时列出全部 3 张卡，逐张开内容正确；删除任意一张均不闪退，删卡后重开、
+# 删卡后的库与原存档再次融合（复活的 3 卡）也都正常。
 _MRG_CORE = frozenset((0x1c63a3, 0x1c63b4, 0x1c6404, 0x1c63c7, 0x1c63d7, 0x1c6415,
                        0x1c6905, 0x1e4fd5))
 _MRG_BASE_WM = 0x1e6210
-_MRG_MERGE_EDGES = False   # v2.6.2：不并入待并入库的 26 字节边（白板启动闪退的根因）
+_MRG_MERGE_EDGES = True    # v2.6.3：随对象并入 B 的 26 字节边（v2.6.2 曾关闭导致卡片不显示）
 _MRG_KEY0 = b"\x00" * 8
 _MRG_ROW_ANCHOR = 0x1c63d7
 _MRG_REC_HEAD = 0x1c6905
@@ -1378,8 +1386,8 @@ def _mrg_gen(objs):
     return "legacy" if len(v) == 73 else "modern"
 
 
-def _merge_kv(A, B, log=None):
-    """核心融合：A=底库（base），B=要并进来的库（extra）。返回 (puts, info)。"""
+def _merge_kv_legacy(A, B, log=None):
+    """旧版改号隔离融合（用于两份对象编号体系不同的存档，例如来自不同电脑/不同安装的底库）。"""
     log = log or (lambda m: None)
     objsA, edgesA, idxA, othA = _mrg_split(A)
     objsB, edgesB, idxB, othB = _mrg_split(B)
@@ -1476,6 +1484,38 @@ def _merge_kv(A, B, log=None):
     log("图库卡片依赖图 %d 个非共享对象，其中低号冲突需隔离 %d 个：%s"
         % (len(_vis), len(_force_ids), " ".join("%x" % x for x in sorted(_force_ids))))
     mp = {i: i for i in idsB}
+    # v2.6.3：被强制改号的 GUID 对象若与底库同号对象是同一个 GUID（同一 GUID 的旧/新版本），
+    # 不再改到新号段（那样会让同一 GUID 出现两个对象），而是保留原号、用待并入库里的版本覆盖底库旧值。
+    _over = set()
+    for _i, _v in objsB.items():
+        if (_i & 0xF) != 2 or len(_v) < 18:
+            continue
+        _av = objsA.get(_i)
+        if _av is None or len(_av) < 18 or _v[:16] != _av[:16]:
+            continue
+        _over.add(_i)
+        _force_ids.discard(_i)
+    if _over:
+        log("GUID 对象同号新旧版本，保留原号并用待并入库版本覆盖底库旧值：%s"
+            % " ".join("%x" % i for i in sorted(_over)))
+    # v2.6.3：18 字节 GUID 对象（16B GUID + 2B 尾部）按 16 字节 GUID 值对齐底库已有对象，
+    # 不再为撞号（仅尾部引用计数不同）的同一 GUID 复制一份新对象，避免同一 GUID 出现两个对象 ID。
+    _guidA = {}
+    for _i, _v in objsA.items():
+        if len(_v) == 18:
+            _guidA.setdefault(_v[:16], _i)
+    _alias = set()
+    _alias_over = set()
+    for _i, _v in objsB.items():
+        if _i in _over:
+            continue
+        if len(_v) == 18 and _v[:16] in _guidA:
+            _a = _guidA[_v[:16]]
+            mp[_i] = _a
+            _alias.add(_i)
+            if objsA.get(_a) != _v:
+                _alias_over.add(_i)
+    log("GUID 对齐：%d 个待并入库 GUID 对象复用底库同值对象：%s" % (len(_alias), " ".join("%x->%x" % (i, mp[i]) for i in sorted(_alias))))
     fresh = {}
     passes = 0
     changed = True
@@ -1483,7 +1523,7 @@ def _merge_kv(A, B, log=None):
         changed = False
         passes += 1
         for i in sorted(idsB):
-            if i in fresh or i in _MRG_CORE or (i < _MRG_BASE_WM and i not in _force_ids):
+            if i in fresh or i in _alias or i in _over or i in _MRG_CORE or (i < _MRG_BASE_WM and i not in _force_ids):
                 continue
             av = objsA.get(i)
             if av is None:
@@ -1499,6 +1539,13 @@ def _merge_kv(A, B, log=None):
     puts = {}
     for i, v in objsB.items():
         ni = mp[i]
+        if i in _over:
+            puts[i.to_bytes(8, "big")] = _mrg_rw(v, mp, idsB, i & 0xF)
+            continue
+        if i in _alias:
+            if i in _alias_over:
+                puts[mp[i].to_bytes(8, "big")] = _mrg_rw(v, mp, idsB, i & 0xF)
+            continue
         nv = _mrg_rw(v, mp, idsB, i & 0xF)
         if ni == i:
             if i in objsA:
@@ -1528,8 +1575,18 @@ def _merge_kv(A, B, log=None):
         if _MRG_MERGE_EDGES:
             puts[nk] = nv
     # 24 字节三元组索引
+    _idx_a_fix = 0
     for k, v in idxB.items():
         parts = [int.from_bytes(k[o:o + 8], "big") for o in (0, 8, 16)]
+        _a0 = parts[0]
+        if _a0 > 0x1000 and _a0 not in idsB:
+            for _d in (10, 11, 12):
+                if (_a0 - _d) in idsB:
+                    _t = _a0 - _d
+                    if mp.get(_t, _t) != _t:
+                        parts[0] = mp[_t] + _d
+                        _idx_a_fix += 1
+                    break
         nk = b"".join(mp.get(x, x).to_bytes(8, "big") for x in parts)
         if len(v) == 8:
             t = int.from_bytes(v, "little")
@@ -1544,6 +1601,7 @@ def _merge_kv(A, B, log=None):
                 puts[nk] = nv
             continue
         puts[nk] = nv
+    log("索引 a 字段随改号重写 %d 条" % _idx_a_fix)
     # 其余键（跳过底库水位）
     for k, v in othB.items():
         if k == _MRG_KEY0:
@@ -1613,6 +1671,39 @@ def _merge_kv(A, B, log=None):
         if _bid in setA7:
             skipped_base_row = mp[_bid]
             dropB7.add(mp[_bid])
+
+    # v2.6.3：按白板 GUID 去重。同一块白板在底库与待并入库各有一张卡（同一 GUID 的
+    # 两个修订版本）时，保留底库版本，不把待并入库的旧版本再接成第二张卡（否则图库里同
+    # 一 GUID 出现两行、两个 GUID 对象，删除任一卡时应用闪退）。
+    def _row_gid_key(objs, rid):
+        v = objs.get(rid)
+        if v is None or len(v) not in (73, 81):
+            return None
+        g = _mrg_q(v, 4) >> 8
+        gv = objs.get(g)
+        return gv[:16] if (gv is not None and len(gv) >= 16) else g
+    _a_guids = {}
+    _a_keep = []
+    _a_drop = set()
+    for _r in listA7:
+        _k = _row_gid_key(objsA, _r)
+        if _k is not None and _k in _a_guids:
+            _a_drop.add(_r)
+            log("底库卡片 %x 与 %x 的 GUID 相同（旧版融合遗留的重复卡），保留前者、不接入后者的重复卡"
+                % (_r, _a_guids[_k]))
+        else:
+            if _k is not None:
+                _a_guids[_k] = _r
+            _a_keep.append(_r)
+    listA7 = _a_keep
+    _dup_guids = set()
+    for _r in listB7:
+        _k = _row_gid_key(objsB, _r)
+        if _k in _a_guids:
+            dropB7.add(mp[_r])
+            _dup_guids.add(_k)
+            log("待并入库卡片 %x 与底库卡片 %x 是同一块白板（GUID 相同），保留底库版本、不重复接入图库"
+                % (_r, _a_guids[_k]))
     newB7 = [x for x in listB7m if x not in setA7 and x not in dropB7]
     if skipped_base_row is not None:
         log("待并入库的链首行 %x 与底库行节点同源（同一张卡片的旧版本），保留底库版本、不重复接入图库" % listB7[0])
@@ -1679,7 +1770,42 @@ def _merge_kv(A, B, log=None):
 
     # ---------- 记录链 ----------
     setA5 = set(seqA5)
-    newB5 = [x for x in seqB5m if x not in setA5]
+    _rec_keepA = set()
+    for _r in listA7:
+        _v = objsA.get(_r)
+        if _v is None:
+            continue
+        _rec_keepA.add((_mrg_q(_v, 9) >> 8) if len(_v) == 81 else (_mrg_q(_v, 8) >> 8))
+    _rec_dropA = set()
+    for _r in _a_drop:
+        _v = objsA.get(_r)
+        if _v is None:
+            continue
+        _rp = (_mrg_q(_v, 9) >> 8) if len(_v) == 81 else (_mrg_q(_v, 8) >> 8)
+        if _rp in setA5 and _rp not in _rec_keepA:
+            _rec_dropA.add(_rp)
+    if _rec_dropA:
+        log("底库重复卡对应的记录节点不接入记录链：%s" % " ".join("%x" % x for x in sorted(_rec_dropA)))
+        seqA5 = [x for x in seqA5 if x not in _rec_dropA]
+    newB5 = []
+    for x in seqB5m:
+        if x in setA5:
+            continue
+        _orid = None
+        for _b, _m in zip(seqB5, seqB5m):
+            if _m == x:
+                _orid = _b
+                break
+        if _orid is not None and _dup_guids:
+            _bv = objsB.get(_orid)
+            if _bv is not None and len(_bv) in (73, 81):
+                _g = _mrg_q(_bv, 4) >> 8
+                _gv = objsB.get(_g)
+                _gk = _gv[:16] if (_gv is not None and len(_gv) >= 16) else _g
+                if _gk in _dup_guids:
+                    log("待并入库记录 %x 属于被去重的同一块白板，不并入记录链" % _orid)
+                    continue
+        newB5.append(x)
     merged5 = (newB5 + list(seqA5)) if (seqA5 or newB5) else []
     log("融合后记录链 %s" % (" → ".join("%x" % x for x in merged5) or "(空)"))
     if merged5:
@@ -1739,6 +1865,523 @@ def _merge_kv(A, B, log=None):
         "edge_conflicts": edge_conf, "edges_skipped": edges_skipped,
     }
     return puts, info
+
+
+def _merge_kv_inplace(A, B, log=None):
+    """同源存档就地复活融合（v2.6.4）。
+
+    同一台电脑/同一份底库的两份存档（例如最新库 A 与较早备份 B）里，同号对象绝大多数是
+    同一逻辑对象的不同版本：页搬迁、后续编辑、或者底库删除白板后留下的墓碑。v2.6.3 把
+    “同号不同值”的对象整棵改号复制并把页槽边改指新号，会破坏存储页索引槽表，导致图库
+    正常但删除白板闪退（WhiteboardWRT+0x78bdad）；也不该把 B 的旧页索引/日志指针直接
+    覆盖 A（会让 A 侧卡片删卡时崩溃）。正确做法：
+      1) 底库 A 原样保留；B 独有对象、缺失的边/索引原样并入（不改号）。
+      2) GUID 对象同号同 GUID：用 B 的新/旧版本覆盖底库（复活被删白板的元数据、页描述）。
+      3) B 侧将被接入图库、而底库只剩余删卡墓碑的白板：把它的行/列/记录对象用 B 的活版本
+         就地覆盖（保留原号）。
+      4) 存储引擎里两侧“桶→条目”链头指针不同的共享容器（57B/0xE0，[5]=链尾、[6]=链首，
+         条目 65B/0xE4 用 [6]=prev、[7]=next 串联到共享哨兵）：把 A 链与 B 链首尾拼成一
+         条完整链，让两侧白板在索引里都可达；只保留一侧会导致删除另一侧白板时闪退。
+      5) 行链按官方真实布局重写（锚点[7]=链首；节点[7]=prev、[8]=next；尾节点是唯一的
+         73B/0x61 短节点，[8]=记录）；记录链重排（[8]=更旧、[9]=更新；最新 73B/0x65，
+         其余 81B/0xE5），刷新表头持有者计数与 key0 水位。
+    """
+    log = log or (lambda m: None)
+    objsA, edgesA, idxA, othA = _mrg_split(A)
+    objsB, edgesB, idxB, othB = _mrg_split(B)
+    idsB = set(objsB)
+    wmA = struct.unpack_from("<Q", A[_MRG_KEY0], 0)[0]
+    wmB = struct.unpack_from("<Q", B[_MRG_KEY0], 0)[0]
+    maxA = max(objsA)
+    maxB = max(objsB)
+    cur = (max(wmA, wmB, maxA + 0x10, maxB + 0x10) + 0xF) & ~0xF
+
+    def _raw_rows(objs):
+        """按官方布局从锚点 [7]=链首沿 [8]=next 走；尾节点（73B 短节点）[8] 是记录，停止。"""
+        av = objs.get(_MRG_ROW_ANCHOR)
+        out = []
+        if av is None or (av[0] & 0xFF) == 0x45:
+            return out
+        h = _mrg_q(av, 7) >> 8
+        while h and (h & 0xF) == 7 and h not in out and len(out) < 4096:
+            out.append(h)
+            v = objs.get(h)
+            if v is None or len(v) not in (73, 81):
+                break
+            if len(v) == 73:
+                break
+            nx = _mrg_q(v, 8) >> 8
+            if (nx & 0xF) != 7:
+                break
+            h = nx
+        return out
+
+    def _raw_recs(objs):
+        out = []
+        v = objs.get(_MRG_REC_HEAD)
+        if v is None:
+            return out
+        h = _mrg_q(v, 8) >> 8
+        while h and h != _MRG_REC_HEAD and h not in out and len(out) < 65536:
+            out.append(h)
+            v = objs.get(h)
+            if v is None:
+                break
+            h = _mrg_q(v, 8) >> 8
+        return out
+
+    def _obj_refs(i, v):
+        out = set()
+        if (i & 0xF) == 2 and len(v) >= 18:
+            n = len(v)
+            if n >= 22 and v[16:20] == b"\xff\xff\xff\xff":
+                start, cnt = 22, v[21]
+            else:
+                start, cnt = 18, v[17]
+            offs = range(start, start + 8 * cnt, 8) if start + 8 * cnt == n else range(0, n - 7, 8)
+        else:
+            offs = range(0, len(v) - 7, 8)
+        for o in offs:
+            w = struct.unpack_from("<Q", v, o)[0]
+            if not w:
+                continue
+            if w in idsB:
+                out.add(w)
+            elif (w & 0xFF) == 0 and (w >> 8) in idsB:
+                out.add(w >> 8)
+        return out
+
+    def _board_guid(objs, rid):
+        v = objs.get(rid)
+        if v is None or len(v) not in (73, 81):
+            return None
+        mv = objs.get(_mrg_q(v, 1) >> 8)
+        if mv is not None and len(mv) >= 18:
+            return mv[:16]
+        bv = objs.get(_mrg_q(v, 4) >> 8)
+        if bv is not None and len(bv) >= 18:
+            return bv[:16]
+        return None
+
+    listA7 = _raw_rows(objsA)
+    listB7 = _raw_rows(objsB)
+    seqA5 = _raw_recs(objsA)
+    seqB5 = _raw_recs(objsB)
+
+    puts = {}
+
+    # 1) GUID 对象：同号同 GUID 用 B 版本覆盖底库；同 GUID 不同号（底部没有同号对象）才对齐
+    _over = 0
+    for i, vb in objsB.items():
+        if (i & 0xF) != 2 or len(vb) < 18:
+            continue
+        va = objsA.get(i)
+        if va is not None and (i & 0xF) == 2 and len(va) >= 18 and va[:16] == vb[:16]:
+            if va != vb:
+                puts[i.to_bytes(8, "big")] = vb
+                _over += 1
+    log("同源就地融合：GUID 对象同号同值用待并入库版本覆盖 %d 个" % _over)
+
+    # 2) B 独有对象原样并入
+    _b_only = 0
+    for i, vb in objsB.items():
+        if i not in objsA:
+            puts[i.to_bytes(8, "big")] = vb
+            _b_only += 1
+    log("待并入库独有对象原地导入 %d 个（不改号）" % _b_only)
+
+    # 3) 待复活白板的行/列/记录：底库同号对象若只是删卡墓碑/旧版本，用 B 的活版本就地覆盖
+    _a_live_guids = set()
+    for r in listA7:
+        g = _board_guid(objsA, r)
+        if g is not None:
+            _a_live_guids.add(g)
+    _resurrect = set()
+    for r in listB7:
+        if r in objsA and r in set(listA7):
+            continue
+        g = _board_guid(objsB, r)
+        if g is not None and g in _a_live_guids:
+            # 底库图库里已有同一块白板的活卡片：保留底库版本，不复活旧副本
+            continue
+        vr = objsB.get(r)
+        if vr is None:
+            continue
+        if r in objsA and g is not None and _board_guid(objsA, r) != g:
+            continue                      # 同号不同白板（不同实体），不覆盖底库
+        col = _mrg_q(vr, 6) >> 8
+        rec = (_mrg_q(vr, 9) >> 8) if len(vr) == 81 else (_mrg_q(vr, 8) >> 8)
+        for oid in (r, col, rec):
+            if oid in objsB and oid in objsA and oid not in _MRG_CORE:
+                if put_needed(objsA[oid], objsB[oid]):
+                    _resurrect.add(oid)
+    for oid in sorted(_resurrect):
+        puts[oid.to_bytes(8, "big")] = objsB[oid]
+    if _resurrect:
+        log("复活白板骨架对象就地覆盖底库旧版本：%s" % " ".join("%x" % x for x in sorted(_resurrect)))
+
+    # 4) 边：底库边全部保留；仅并入底库没有的边（同键冲突以底库为准）
+    edge_conf = 0
+    edge_added = 0
+    for k, v in edgesB.items():
+        if k in edgesA:
+            if edgesA[k] != v:
+                edge_conf += 1
+            continue
+        puts[k] = v
+        edge_added += 1
+    log("并入待并入库独有边 %d 条（同键冲突 %d 条保留底库版本）" % (edge_added, edge_conf))
+
+    # 5) 24 字节三元组索引：底库索引全部保留；并入底库没有的
+    idx_conf = 0
+    idx_added = 0
+    for k, v in idxB.items():
+        if k in idxA:
+            if idxA[k] != v:
+                idx_conf += 1
+            continue
+        puts[k] = v
+        idx_added += 1
+    log("并入待并入库独有索引 %d 条（同键冲突 %d 条保留底库版本）" % (idx_added, idx_conf))
+
+    # 6) 其余键（跳过水位）
+    for k, v in othB.items():
+        if k == _MRG_KEY0:
+            continue
+        if k not in A:
+            puts[k] = v
+
+    # 7) 存储引擎桶链拼接：57B/0xE0 桶头（[5]=链尾、[6]=链首），条目 65B/0xE4 用 [6]=prev、[7]=next
+    def _q(v, j):
+        return _mrg_q(v, j) if (j + 1) * 8 <= len(v) else 0
+
+    def _chain_list(objs, head):
+        """沿条目 [7]=next 走完整桶链，返回 (节点列表, 链尾 next 哨兵)；结构异常返回 (None, None)。"""
+        out = []
+        seen = set()
+        cur_id = head
+        while cur_id and cur_id not in seen and len(out) < 4096:
+            v = objs.get(cur_id)
+            if v is None or len(v) != 65 or (v[0] & 0xFF) != 0xE4:
+                return None, None
+            seen.add(cur_id)
+            out.append(cur_id)
+            nxt = _q(v, 7) >> 8
+            nv = objs.get(nxt)
+            if nv is not None and len(nv) == 65 and (nv[0] & 0xFF) == 0xE4 and (_q(nv, 6) >> 8) == cur_id:
+                cur_id = nxt
+                continue
+            return out, nxt
+        return None, None
+
+    _spliced = 0
+    for h, va in objsA.items():
+        vb = objsB.get(h)
+        if vb is None or va == vb:
+            continue
+        if len(va) != 57 or (va[0] & 0xFF) != 0xE0 or len(vb) != 57 or (vb[0] & 0xFF) != 0xE0:
+            continue
+        a_head = _q(va, 6) >> 8
+        a_tail = _q(va, 5) >> 8
+        b_head = _q(vb, 6) >> 8
+        b_tail = _q(vb, 5) >> 8
+        if not (a_head and b_head and a_tail and b_tail):
+            continue
+        ea = objsA.get(a_head)
+        eb = objsB.get(b_head)
+        if ea is None or eb is None:
+            continue
+        if not (len(ea) == 65 and (ea[0] & 0xFF) == 0xE4 and len(eb) == 65 and (eb[0] & 0xFF) == 0xE4):
+            continue
+        if (_q(ea, 6) >> 8) != h or (_q(eb, 6) >> 8) != h:
+            continue
+        la, a_sent = _chain_list(objsA, a_head)
+        lb, b_sent = _chain_list(objsB, b_head)
+        if not la or not lb or a_sent is None or a_sent != b_sent:
+            continue
+        if la[-1] != a_tail or lb[-1] != b_tail:
+            continue                       # 桶头 [5] 与链尾不一致：结构异常，不冒险改
+        if la == lb:
+            continue
+        # 求并集链：不相交时 A 链在前、B 链在后；有公共节点（删卡后两侧链共享尾部节点）时
+        # 把 B 独有节点按 B 的顺序插到其前驱（A 中已有节点）之后，公共节点不重复、不成环。
+        sa = set(la)
+        sb = set(lb)
+        if not (sa & sb):
+            new_chain = list(la) + list(lb)
+        else:
+            res = list(la)
+            for i, x in enumerate(lb):
+                if x in sa:
+                    continue
+                anchor = None
+                for j in range(i - 1, -1, -1):
+                    if lb[j] in sa:
+                        anchor = lb[j]
+                        break
+                if anchor is None:
+                    pos = 0
+                    while pos < len(res) and res[pos] in sb:
+                        pos += 1
+                    res.insert(pos, x)
+                else:
+                    res.insert(res.index(anchor) + 1, x)
+            new_chain = res
+        # 重写整条链：桶头 [6]=链首、[5]=链尾；条目 [6]=prev（链首→桶头）、[7]=next（链尾→哨兵）
+        vh = bytearray(va)
+        struct.pack_into("<Q", vh, 6 * 8, (new_chain[0] << 8) | (vh[6 * 8] & 0xFF))
+        struct.pack_into("<Q", vh, 5 * 8, (new_chain[-1] << 8) | (vh[5 * 8] & 0xFF))
+        puts[h.to_bytes(8, "big")] = bytes(vh)
+        for idx, nid in enumerate(new_chain):
+            src = objsA.get(nid)
+            if src is None:
+                src = objsB.get(nid)
+            if src is None or len(src) != 65 or (src[0] & 0xFF) != 0xE4:
+                raise RuntimeError("桶链 %x 的条目 %x 结构异常" % (h, nid))
+            prev_id = h if idx == 0 else new_chain[idx - 1]
+            next_id = new_chain[idx + 1] if idx + 1 < len(new_chain) else a_sent
+            vn = bytearray(src)
+            struct.pack_into("<Q", vn, 6 * 8, (prev_id << 8) | (vn[6 * 8] & 0xFF))
+            struct.pack_into("<Q", vn, 7 * 8, (next_id << 8) | (vn[7 * 8] & 0xFF))
+            puts[nid.to_bytes(8, "big")] = bytes(vn)
+        _spliced += 1
+        log("桶链拼接：%x 链 [%s] + [%s] → [%s]"
+            % (h, "…".join("%x" % x for x in la), "…".join("%x" % x for x in lb),
+               "…".join("%x" % x for x in new_chain)))
+    if _spliced == 0:
+        log("未发现需要拼接的共享桶链")
+
+    def M(i):
+        k = i.to_bytes(8, "big")
+        return puts.get(k, objsA.get(i))
+
+    def setM(i, v):
+        puts[i.to_bytes(8, "big")] = v
+
+    # 8) 行链拼接与重写（按官方真实布局）
+    setA7 = set(listA7)
+    skipped_base_row = None
+
+    def _row_gid_key(objs, rid):
+        v = objs.get(rid)
+        if v is None or len(v) not in (73, 81):
+            return None
+        kv = objs.get(_mrg_q(v, 1) >> 8)
+        if kv is not None and len(kv) >= 16:
+            return kv[:16]
+        return None
+
+    _a_guids = {}
+    _a_keep = []
+    _a_drop = set()
+    for _r in listA7:
+        _k = _row_gid_key(objsA, _r)
+        if _k is not None and _k in _a_guids:
+            _a_drop.add(_r)
+            log("底库卡片 %x 与 %x 是同一块白板（元数据 GUID 相同），保留前者、不接入后者" % (_r, _a_guids[_k]))
+        else:
+            _a_keep.append(_r)
+            if _k is not None:
+                _a_guids[_k] = _r
+    listA7 = _a_keep
+    dropB7 = set()
+    _dropB_rec = set()
+    for _r in listB7:
+        _k = _row_gid_key(objsB, _r)
+        if _k in _a_guids:
+            dropB7.add(_r)
+            _dropB_rec.add(_r)
+            log("待并入库卡片 %x 与底库卡片 %x 是同一块白板（元数据 GUID 相同），保留底库版本、不重复接入图库"
+                % (_r, _a_guids[_k]))
+    newB7 = [x for x in listB7 if x not in setA7 and x not in dropB7]
+    if listA7:
+        merged7 = [listA7[0]] + newB7 + listA7[1:]
+    elif newB7:
+        merged7 = listB7
+    else:
+        merged7 = []
+    log("融合后行链 %s（%d 张卡片）"
+        % (" → ".join("%x" % x for x in merged7) or "(空)", len(merged7)))
+
+    if merged7:
+        n = len(merged7)
+        av0 = M(_MRG_ROW_ANCHOR)
+        if len(av0) == 81:
+            tail = av0[80:81]
+        elif len(av0) == 73:
+            tail = av0[72:73]
+        else:
+            raise RuntimeError("行链锚点对象长度异常：%d" % len(av0))
+        av = bytearray(av0[:64]) + b"\x00" * 16
+        own = _mrg_q(av0, 0) >> 8
+        struct.pack_into("<Q", av, 0, (own << 8) | 0x65)
+        struct.pack_into("<Q", av, 7 * 8, (merged7[0] << 8) | (_mrg_q(av0, 7) & 0xFF))
+        struct.pack_into("<Q", av, 8 * 8, (_MRG_ROW_ANCHOR << 8) | (_mrg_q(av0, 8) & 0xFF))
+        struct.pack_into("<Q", av, 9 * 8, 0)
+        setM(_MRG_ROW_ANCHOR, bytes(av) + tail)
+        for idx, rid in enumerate(merged7):
+            v = M(rid)
+            if v is None:
+                raise RuntimeError("行链节点 %x 不存在" % rid)
+            nxt = merged7[(idx + 1) % n]
+            prv = merged7[idx - 1]
+            short_node = (idx == n - 1)
+            if (len(v) not in (73, 81) or (_mrg_q(v, 0) >> 8) != _MRG_ROW_PAGE
+                    or (v[0] & 0xFF) not in (0xE1, 0x61)):
+                raise RuntimeError(
+                    "行链对象 %x 不是白板列表的行节点（%d 字节/0x%02x/所属 0x%x），存档布局异常或两份存档不是同一套底库。"
+                    % (rid, len(v), v[0] if v else 0, _mrg_q(v, 0) >> 8 if len(v) >= 8 else 0))
+            if len(v) == 81:
+                rec = _mrg_q(v, 9) >> 8
+                tail = v[80:81]
+            else:
+                rec = _mrg_q(v, 8) >> 8
+                tail = v[72:73]
+            base = bytearray(v[:64])
+            own = _mrg_q(v, 0) >> 8
+            struct.pack_into("<Q", base, 0, (own << 8) | (0x61 if short_node else 0xE1))
+            struct.pack_into("<Q", base, 7 * 8, (prv << 8) | (_mrg_q(v, 7) & 0xFF))
+            if short_node:
+                nv = bytes(base) + struct.pack("<Q", (rec << 8) | 0) + tail
+                if len(nv) != 73:
+                    raise RuntimeError("行节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            else:
+                nv = (bytes(base) + struct.pack("<Q", (nxt << 8) | 0)
+                      + struct.pack("<Q", (rec << 8) | 0) + tail)
+                if len(nv) != 81:
+                    raise RuntimeError("行节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            setM(rid, nv)
+
+    # 9) 记录链
+    setA5 = set(seqA5)
+    _rec_keepA = set()
+    for _r in listA7:
+        _v = objsA.get(_r)
+        if _v is None:
+            continue
+        _rec_keepA.add((_mrg_q(_v, 9) >> 8) if len(_v) == 81 else (_mrg_q(_v, 8) >> 8))
+    _rec_dropA = set()
+    for _r in _a_drop:
+        _v = objsA.get(_r)
+        if _v is None:
+            continue
+        _rp = (_mrg_q(_v, 9) >> 8) if len(_v) == 81 else (_mrg_q(_v, 8) >> 8)
+        if _rp in setA5 and _rp not in _rec_keepA:
+            _rec_dropA.add(_rp)
+    if _rec_dropA:
+        log("底库重复卡对应的记录节点不接入记录链：%s" % " ".join("%x" % x for x in sorted(_rec_dropA)))
+        seqA5 = [x for x in seqA5 if x not in _rec_dropA]
+    newB5 = []
+    for _b in seqB5:
+        if _b in setA5:
+            continue
+        if _b in _dropB_rec:
+            continue
+        newB5.append(_b)
+    merged5 = (newB5 + list(seqA5)) if (seqA5 or newB5) else []
+    log("融合后记录链 %s" % (" → ".join("%x" % x for x in merged5) or "(空)"))
+    if merged5:
+        m = len(merged5)
+        for idx, rid in enumerate(merged5):
+            v = M(rid)
+            if v is None:
+                raise RuntimeError("记录节点 %x 不存在" % rid)
+            nxt = merged5[idx + 1] if idx + 1 < m else _MRG_REC_HEAD
+            prv = merged5[idx - 1] if idx > 0 else _MRG_REC_HEAD
+            newest = (idx == 0)
+            if (len(v) not in (73, 81) or (_mrg_q(v, 0) >> 8) != _MRG_REC_PAGE
+                    or (v[0] & 0xFF) not in (0xE5, 0x65)):
+                raise RuntimeError(
+                    "记录链对象 %x 不是白板记录链的节点（%d 字节/0x%02x/所属 0x%x），存档布局异常或两份存档不是同一套底库。"
+                    % (rid, len(v), v[0] if v else 0, _mrg_q(v, 0) >> 8 if len(v) >= 8 else 0))
+            if len(v) == 81:
+                tail = v[80:81]
+            else:
+                tail = v[72:73]
+            base = bytearray(v[:72])
+            own = _mrg_q(v, 0) >> 8
+            struct.pack_into("<Q", base, 0, (own << 8) | (0x65 if newest else 0xE5))
+            struct.pack_into("<Q", base, 8 * 8, (nxt << 8) | (_mrg_q(v, 8) & 0xFF))
+            if newest:
+                nv = bytes(base) + tail
+                if len(nv) != 73:
+                    raise RuntimeError("记录节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            else:
+                nv = bytes(base) + struct.pack("<Q", (prv << 8) | 0) + tail
+                if len(nv) != 81:
+                    raise RuntimeError("记录节点 %x 重写后长度异常：%d" % (rid, len(nv)))
+            setM(rid, nv)
+        vh = bytearray(M(_MRG_REC_HEAD))
+        if len(vh) == 73:
+            vh = bytearray(vh[:72] + struct.pack("<Q", 0) + b"\x00")
+        struct.pack_into("<Q", vh, 8 * 8, (merged5[0] << 8) | (_mrg_q(vh, 8) & 0xFF))
+        struct.pack_into("<Q", vh, 9 * 8, (merged5[-1] << 8) | (_mrg_q(vh, 9) & 0xFF))
+        vh[0] = (vh[0] & ~0xFF) | 0xE5
+        setM(_MRG_REC_HEAD, bytes(vh))
+
+    # 10) 表头持有者计数 & key0 水位
+    holders = set()
+    for src in (edgesA, puts):
+        for k in src:
+            if len(k) == 26 and int.from_bytes(k[:8], "big") == _MRG_REC_PAGE and k[16:18] == b"\x80\x00":
+                holders.add(int.from_bytes(k[8:16], "big"))
+    hv = bytearray(M(_MRG_HDR))
+    struct.pack_into("<I", hv, len(hv) - 4, len(holders))
+    setM(_MRG_HDR, bytes(hv))
+
+    _maxid = max([cur] + [int.from_bytes(k, "big") for k in puts if len(k) == 8 and k != _MRG_KEY0])
+    cur = max(cur, (_maxid + 0x10 + 0xF) & ~0xF)
+    puts[_MRG_KEY0] = struct.pack("<QQ", cur, 0xFFFFFFFFFFFFFFF0)
+    info = {
+        "remapped": 0, "mp": {i: i for i in idsB}, "rows": merged7, "records": merged5,
+        "skipped_row": skipped_base_row, "holders": len(holders),
+        "edge_conflicts": edge_conf, "edges_skipped": edge_added,
+    }
+    return puts, info
+
+
+def put_needed(va, vb):
+    """同号非 GUID 对象是否需要被 B 的活版本覆盖（墓碑/旧版本 vs 活对象）。"""
+    if va == vb:
+        return False
+    if len(va) != len(vb) or va[0] != vb[0]:
+        return True
+    # 同长度同类型：行/列/记录节点以 B 活版本为准（底库若是删卡墓碑，页指针/后继字段会不同）
+    return True
+
+
+def _merge_kv(A, B, log=None):
+    """核心融合入口（v2.6.4）：自动判断两份存档是否同源，选择就地复活或改号隔离融合。"""
+    log = log or (lambda m: None)
+    objsA, edgesA, idxA, othA = _mrg_split(A)
+    objsB, edgesB, idxB, othB = _mrg_split(B)
+    if not objsA or not objsB:
+        raise RuntimeError("本地库为空或无法解析，不能融合")
+    for tag, objs in (("底库", objsA), ("待并入库", objsB)):
+        if _MRG_ROW_ANCHOR not in objs or _MRG_REC_HEAD not in objs:
+            raise RuntimeError("%s不是这份白板版本（20.11214.x）的本地库：缺少白板列表页对象" % tag)
+    gen_a = _mrg_gen(objsA)
+    gen_b = _mrg_gen(objsB)
+    if gen_a != gen_b:
+        legacy = "底库存档" if gen_a == "legacy" else "待并入库"
+        raise RuntimeError(
+            "两份存档的存储布局不同：%s 是较早版本的白板数据（旧版列表布局），另一份是当前版本（20.11214.x）的数据，"
+            "不能直接融合。请先用已安装的 Microsoft Whiteboard 打开较早版本的那份库并新建或编辑一块白板（应用会自动"
+            "升级为当前布局），保存后再融合；若两份存档原本来自不同电脑或不同次安装的底库，升级后仍可能因底库来源不同而无法融合。"
+            % legacy)
+    # 同源判定：同号 GUID 对象有没有 GUID 不同的（不同实体）
+    diff_guid = 0
+    for i, vb in objsB.items():
+        if (i & 0xF) != 2 or len(vb) < 18:
+            continue
+        va = objsA.get(i)
+        if va is not None and not ((i & 0xF) == 2 and len(va) >= 18 and va[:16] == vb[:16]):
+            diff_guid += 1
+    if diff_guid == 0:
+        log("两份存档同源：同号 GUID 对象 GUID 全部一致，使用就地复活融合模式（不改号、拼桶链）")
+        return _merge_kv_inplace(A, B, log)
+    log("两份存档不同源：%d 个同号 GUID 对象 GUID 不同，使用改号隔离融合模式" % diff_guid)
+    return _merge_kv_legacy(A, B, log)
 
 
 def _looks_like_merge_store(p):
@@ -3952,7 +4595,7 @@ def cmd_merge(args):
         print("  待并入库的链首行与底库行节点同源（同一张卡的旧版本），已保留底库版本、不重复建卡：%x"
               % res["skipped_row"])
     if res.get("edges_skipped"):
-        print("  待并入库独有的库级边 %d 条不并入（自 v2.6.2 起只并入对象与索引，避免白板启动闪退）"
+        print("  并入待并入库独有的库级边 %d 条（与底库同键的边以底库为准）"
               % res["edges_skipped"])
     if res.get("edge_conflicts"):
         print("  （同键边冲突 %d 条，保留底库版本）" % res["edge_conflicts"])
