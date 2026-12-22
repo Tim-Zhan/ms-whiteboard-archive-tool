@@ -1668,13 +1668,13 @@ GUIDE = {
 1. 打开「融合存档」页签。
 2. 「存档 A（底库）」与「存档 B（并进来）」：各自可以是本工具做的备份存档文件夹 / zip、迁移包（.mswbpack），或 LocalState 下的 SURFACE-159.50 本地库目录，用「文件夹…」或「压缩包…」选择。
 3. 「输出到」可留空（默认 文档\MSWB-存档\MSWB-Merged-<时间>），也可自选文件夹。
-4. 点击「开始融合」并等待结束。日志会说明两份存档是同源（就地复活融合、不改号、拼桶链）还是不同源（改号隔离融合），并显示复活的骨架对象 / 改号对象数量、桶链拼接结果、融合后的图库行链与回读复核结果。
+4. 点击「开始融合」并等待结束。日志会说明两份存档是同源（就地复活融合、不改号、拼桶链）还是不同源（改号隔离融合），并显示复活的骨架对象 / 改号对象数量、桶链拼接结果、融合后的图库行链、「引用计数校正」与回读复核结果。
 5. 确认白板应用已退出后，点「写入本机白板…」并确认：工具会先把当前库另存为 .pre-restore-<时间戳>，再写入融合库。
 6. 打开 Microsoft Whiteboard：图库同时列出双方的全部白板，逐张打开内容都在，逐张删除也不会闪退。
 
 ## 提示
 · 融合只生成新库，不改两份输入。同源存档（同一台电脑 / 同一份底库）就地复活、不改号，所以「改号对象」为 0；异源存档（不同电脑 / 不同安装）才把同号不同值的对象搬到新号段，「改号对象」就是它们的数量。
-· 融合后的库删除任意卡片都不会闪退；删卡后的库重新打开、或再与另一份存档融合（被删的卡若另一份还有，会复活回来）也都正常。
+· 融合后的库删除任意卡片都不会闪退，删到只剩最后一张再删、甚至删空也不闪退；删卡后的库重新打开、或再与另一份存档融合（被删的卡若另一份还有，会复活回来）也都正常；0 张卡的库重开时应用会自动新建一张空白白板。
 · 命令行等价操作：py mswb.py merge A B -o 输出目录 [--apply --yes]。
 · 结果不符预期：用「⑤ 恢复历史版本」回到写入前。""",
         },
@@ -2011,13 +2011,13 @@ Pick one in "Scenario Guides" on the left: routine backup, restore, restore hist
 1. Open the "Merge Archives" tab.
 2. "Archive A (base)" and "Archive B (to merge in)": each can be a backup archive folder / zip created by this tool, a migration pack (.mswbpack), or a SURFACE-159.50 store folder under LocalState — pick with "Folder…" or "Zip/Pack…".
 3. "Output to" can stay empty (default Documents\MSWB-存档\MSWB-Merged-<time>) or point to a folder you choose.
-4. Click "Start Merge" and wait. The log states whether the archives are same-origin (in-place revival, no remapping, bucket chains spliced) or different-origin (remap-and-isolate), then shows the revived skeleton / remapped objects, the bucket-chain splice result, the merged gallery row chain and the read-back verification.
+4. Click "Start Merge" and wait. The log states whether the archives are same-origin (in-place revival, no remapping, bucket chains spliced) or different-origin (remap-and-isolate), then shows the revived skeleton / remapped objects, the bucket-chain splice result, the merged gallery row chain, the reference-count recalibration and the read-back verification.
 5. Once Whiteboard is closed, click "Write to Whiteboard…" and confirm: the current library is first saved as .pre-restore-<timestamp>, then the merged library is written.
 6. Open Microsoft Whiteboard: the gallery lists all whiteboards from both sides, each opens with its own content, and every card deletes cleanly without crashing.
 
 ## Notes
 · Merging only creates a new library and never modifies the two inputs. Same-origin archives (same PC / same base library) are revived in place without remapping, so "remapped objects" is 0; only different-origin archives (different PCs / installations) move same-ID/different-content objects to a fresh ID range, and that count is "remapped objects".
-· After merging, deleting any card never crashes; the post-deletion library reopens normally and merges again with another archive (a deleted card still present in the other archive comes back).
+· After merging, deleting any card never crashes — not even the last remaining card, or deleting to zero; the post-deletion library reopens normally and merges again with another archive (a deleted card still present in the other archive comes back). Reopening a 0-card library makes the app create a blank whiteboard automatically.
 · Command-line equivalent: py mswb.py merge A B -o OUTDIR [--apply --yes].
 · Not what you expected? Use "⑤ Restore History" to go back to before the write.""",
         },
