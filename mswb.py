@@ -13,7 +13,8 @@ mswb.py — Microsoft Whiteboard 白板存档工具（核心库 + 命令行）
 五件事：
   1) 备份 / 校验 / 恢复   本机微软白板应用的本地库与图片资产，SHA-256 逐文件校验、可回滚
   2) 融合两份存档         把两份白板库并成一份（同源就地复活 + 桶链拼接 / 异源改号隔离），
-                          融合后图库同时列出双方全部白板、各自内容逐张可打开、可逐张删除（v2.6.4）
+                          融合后图库同时列出双方全部白板、各自内容逐张可打开、可逐张删除，
+                          删到只剩最后一张再删也不闪退（v2.6.5：融合后重算 GUID 引用计数）
   3) 迁移包               备份 + 白板文件 + 清单 → 单个 .mswbpack，另一台机器上校验后落地
   4) 解析本地库            自研 LevelDB 只读读取器：键/类名统计、资产还原、文本抢救
   5) 白板文件甄别          .whiteboard 到底是真 Fluid 容器、还是自己造的合成文件；结构树 / 往返重建
@@ -61,7 +62,7 @@ from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 TOOL = "MSWB 存档工具"
-VERSION = "2.6.4"
+VERSION = "2.6.5"
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 ARCHIVE_TAG = "MSWB-Backup"
@@ -1296,13 +1297,19 @@ def _asset_files(dbdir):
 #   5) 记录链重排（头节点 0x1c6905 的 [8]=最新、[9]=最旧；最新 73 字节/0x65，其余
 #      81 字节/0xE5）、表头持有者计数（0x1c63a3 末尾 u32）与 key0 水位同步刷新。
 #   6) 同一块白板（行元数据 GUID 相同）只保留一张卡，不重复接入图库。
+#   7) v2.6.5：按融合后整库的实际引用重算全部 GUID 引用计数对象（GUID16 + varint(计数)
+#      + kind + 8×kind 载荷），并把计数按 varint 重写（跨过 128 时对象长度 +1）。同源融合
+#      后 A/B 两侧对象共同引用同一份 GUID 对象，真实引用数是两侧之和；沿用单侧旧计数会
+#      让删卡时引用计数提前归零、共享对象被提前释放，剩余存活对象/索引悬挂引用已删对象
+#      （.NET Native “access to the deleted pobj” 快速失败），表现为“只剩最后一张后再删
+#      必闪退、删到剩一张的库重开即崩”。
 #
 # B) 异源改号隔离融合（_merge_kv_legacy）：两份存档同号 GUID 对象 GUID 不同（来自
 #    不同电脑/不同安装的底库）。沿用 v2.6.3 的思路：B 与 A 同号不同值的对象整棵搬到
 #    新号段，指针与页槽边同步改写，同键边冲突保留底库版本，行链/记录链同上重排。
 #
-# 实测（官方 20.11214.5532，v2.6.4）：底库 1 卡 + 另一份存档 2 卡的真机数据融合后，
-# 图库同时列出全部 3 张卡，逐张开内容正确；删除任意一张均不闪退，删卡后重开、
+# 实测（官方 20.11214.5532，v2.6.5）：底库 1 卡 + 另一份存档 2 卡的真机数据融合后，
+# 图库同时列出全部 3 张卡，逐张开内容正确；任意顺序删到 0 张均不闪退，删卡后重开、
 # 删卡后的库与原存档再次融合（复活的 3 卡）也都正常。
 _MRG_CORE = frozenset((0x1c63a3, 0x1c63b4, 0x1c6404, 0x1c63c7, 0x1c63d7, 0x1c6415,
                        0x1c6905, 0x1e4fd5))
@@ -1330,6 +1337,115 @@ def _mrg_split(D):
     return objs, edges, idx, other
 
 
+# ---- GUID 引用计数对象（v2.6.5）-------------------------------------------------
+# 对象号末位为 2 且 >= 0x1000 的对象是应用层的 GUID 引用计数对象，存储格式为：
+#     GUID(16 字节) + varint(引用计数) + kind(1 字节) + kind 个 8 字节指针载荷
+# 引用计数为 varint 编码：
+#   · 1~127          → 1 字节
+#   · >=128          → 2 字节（低 7 位在第 1 字节并置 0x80，其余在高位字节），对象总长 +1
+#   · 0x7FFFFFFF（5 字节 ff ff ff ff 07）为“常驻/不计”哨兵（这就是 len 30/54/62/78 的
+#     那些 GUID 对象，它们的 [17] 不是 kind，载荷从第 22 字节开始）。
+# 应用维护的不变量：计数 == 整库对象里 8 字节对齐槽位（偏移 0,8,16,… 的完整 u64，右移 8
+# 位后的对象号）指向它的出现次数（不含自引用）。原生库（底库/待并入库/删卡后）实测
+# 100% 满足。
+_RC_SENTINEL = 0x7FFFFFFF
+
+
+def _rc_varint_read(v, p=16):
+    """解析 GUID 引用计数对象头；返回 (count, kind, payload_start) 或 None（不是该格式）。"""
+    x = 0
+    s = 0
+    n = len(v)
+    while p < n:
+        b = v[p]
+        p += 1
+        x |= (b & 0x7F) << s
+        if not (b & 0x80):
+            break
+        s += 7
+        if s > 28:
+            return None
+    else:
+        return None
+    if p >= n:
+        return None
+    kind = v[p]
+    start = p + 1
+    if len(v) - start != 8 * kind:
+        return None
+    return x, kind, start
+
+
+def _rc_varint_write(x):
+    out = bytearray()
+    while True:
+        b = x & 0x7F
+        x >>= 7
+        if x:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _fix_refcounts(A, puts, log=None):
+    """按融合后整库的实际引用重写 GUID 引用计数对象（就地修正 puts，v2.6.5）。
+
+    同源融合后，一份 GUID 引用计数对象（两侧同号同 GUID，合并后只剩一份）会被 A 侧和
+    B 侧的对象共同引用，真实引用数 = 两侧之和；但对象体里保存的计数是某一侧的旧值。
+    不校正的话，删卡时应用按旧计数递减，共享对象会被提前归零释放，而另一侧仍有存活对象/
+    索引引用它（.NET Native 抛 “access to the deleted pobj” → RaiseFailFastException），
+    表现就是“删到只剩最后一张再删必闪退”。这里在写出前把计数改成真实引用数，并用 varint
+    重新编码（计数跨过 128/16384 时对象长度随之增减）。
+    """
+    log = log or (lambda m: None)
+    objs = {}
+    for k, v in A.items():
+        if len(k) == 8 and k != _MRG_KEY0:
+            objs[int.from_bytes(k, "big")] = v
+    for k, v in puts.items():
+        if len(k) == 8 and k != _MRG_KEY0:
+            objs[int.from_bytes(k, "big")] = v
+    fixed = 0
+    grown = 0
+    for _ in range(6):
+        cnt = Counter()
+        for oid, v in objs.items():
+            for o in range(0, len(v) - 7, 8):
+                w = struct.unpack_from("<Q", v, o)[0]
+                if not w:
+                    continue
+                t = w >> 8
+                if t != oid:
+                    cnt[t] += 1
+        layer = 0
+        for oid, v in list(objs.items()):
+            if (oid & 0xF) != 2 or oid < 0x1000 or len(v) < 17:
+                continue
+            h = _rc_varint_read(v)
+            if h is None:
+                continue
+            c, kind, start = h
+            if c == _RC_SENTINEL:
+                continue
+            n = cnt.get(oid, 0)
+            if n == c:
+                continue
+            nv = v[:16] + _rc_varint_write(n) + v[start - 1:]
+            if len(nv) > len(v):
+                grown += 1
+            objs[oid] = nv
+            puts[oid.to_bytes(8, "big")] = nv
+            layer += 1
+        fixed += layer
+        if not layer:
+            break
+    if fixed:
+        log("引用计数校正：%d 个 GUID 引用计数对象按融合后实际引用数重写（其中 %d 个计数跨过 128 对象加长）"
+            % (fixed, grown))
+    return fixed
+
+
 def _mrg_rw(blob, mp, idsB, cls=None):
     """把 blob 里指向 B 对象的指针按 mp 改号（原地返回新 bytes）。
 
@@ -1337,12 +1453,9 @@ def _mrg_rw(blob, mp, idsB, cls=None):
     GUID16 + tag + N×u64 LE 指针（tag 以 0xffffffff 结尾时多 2 字节）。
     """
     if cls == 2 and len(blob) >= 18:
-        n = len(blob)
-        if n >= 22 and blob[16:20] == b"\xff\xff\xff\xff":
-            start, cnt = 22, blob[21]
-        else:
-            start, cnt = 18, blob[17]
-        if start + 8 * cnt == n:
+        h = _rc_varint_read(blob)
+        if h is not None:
+            _, cnt, start = h[0], h[1], h[2]
             b = None
             for j in range(cnt):
                 o = start + 8 * j
@@ -1443,12 +1556,11 @@ def _merge_kv_legacy(A, B, log=None):
     def _obj_refs(i, v):
         out = set()
         if (i & 0xF) == 2 and len(v) >= 18:
-            n = len(v)
-            if n >= 22 and v[16:20] == b"\xff\xff\xff\xff":
-                start, cnt = 22, v[21]
+            h = _rc_varint_read(v)
+            if h is not None:
+                offs = range(h[2], h[2] + 8 * h[1], 8)
             else:
-                start, cnt = 18, v[17]
-            offs = range(start, start + 8 * cnt, 8) if start + 8 * cnt == n else range(0, n - 7, 8)
+                offs = range(0, len(v) - 7, 8)
         else:
             offs = range(0, len(v) - 7, 8)
         for o in offs:
@@ -1933,12 +2045,11 @@ def _merge_kv_inplace(A, B, log=None):
     def _obj_refs(i, v):
         out = set()
         if (i & 0xF) == 2 and len(v) >= 18:
-            n = len(v)
-            if n >= 22 and v[16:20] == b"\xff\xff\xff\xff":
-                start, cnt = 22, v[21]
+            h = _rc_varint_read(v)
+            if h is not None:
+                offs = range(h[2], h[2] + 8 * h[1], 8)
             else:
-                start, cnt = 18, v[17]
-            offs = range(start, start + 8 * cnt, 8) if start + 8 * cnt == n else range(0, n - 7, 8)
+                offs = range(0, len(v) - 7, 8)
         else:
             offs = range(0, len(v) - 7, 8)
         for o in offs:
@@ -2379,9 +2490,13 @@ def _merge_kv(A, B, log=None):
             diff_guid += 1
     if diff_guid == 0:
         log("两份存档同源：同号 GUID 对象 GUID 全部一致，使用就地复活融合模式（不改号、拼桶链）")
-        return _merge_kv_inplace(A, B, log)
+        puts, info = _merge_kv_inplace(A, B, log)
+        _fix_refcounts(A, puts, log)
+        return puts, info
     log("两份存档不同源：%d 个同号 GUID 对象 GUID 不同，使用改号隔离融合模式" % diff_guid)
-    return _merge_kv_legacy(A, B, log)
+    puts, info = _merge_kv_legacy(A, B, log)
+    _fix_refcounts(A, puts, log)
+    return puts, info
 
 
 def _looks_like_merge_store(p):
